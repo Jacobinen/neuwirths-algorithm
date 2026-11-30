@@ -446,8 +446,12 @@ class PretzelTests(unittest.TestCase):
         self.assertLess(max(abs(h.centre(h.length * k / 20)[2]) for k in range(21)), 1e-9)
 
     def test_pictures(self):
-        for rels, flat in ((["BBa", "Ab"], True), (["B", "Ab"], True), (["aab", "bbA"], None),
-                           (["ab", "ab"], None)):          # the last one has two components
+        for rels, flat, mesh in (
+                (["BBa", "Ab"], True, 0.16), (["B", "Ab"], True, 0.16), (["aab", "bbA"], None, 0.16),
+                (["BBa", "AbAbb"], False, 0.16),      # the hoops stand up: the disks are not in convex position
+                (["c", "bb", "abb"], False, 0.16),    # a short hoop: a curve goes round a narrow part
+                (["ab", "c", "c"], False, 0.1),       # feet of two hoops next to each other, and a small hole
+                (["ab", "ab"], None, 0.16)):          # two components
             with self.subTest(rels=rels):
                 gens, rels = check.parse_presentation(rels)
                 d = heegaard.diagram_for_presentation(gens, rels, relax_iterations=120)
@@ -457,21 +461,117 @@ class PretzelTests(unittest.TestCase):
                 self.assertEqual(len(picture.hoops), d.g)
                 self.assertEqual(len(picture.alpha), d.g)
                 self.assertEqual(sum(len(st) for st in picture.strands), sum(len(w) for w in rels))
-                # the beta-curves are closed chains of arcs and strands, one strand per letter,
-                # lying on the surface
+                # the beta-curves are closed chains of arcs and strands, one strand per letter
                 for r, pieces in enumerate(picture.beta):
                     self.assertEqual(len(pieces), 2 * len(rels[r]))
                     for a, b in zip(pieces, pieces[1:] + pieces[:1]):
                         self.assertLess(math.dist(a["points"][-1], b["points"][0]), 1e-9)
-                    for piece in pieces:
-                        for p in piece["points"]:
-                            self.assertLess(abs(picture.field(p)), 0.1)
+                # They rest on the surface like wires: their centre lines run at the height
+                # LIFT outside the surface as it is drawn, at the points and between them
+                # (the viewer draws a tube of radius TUBE around a spline through the
+                # points), so that no part of a curve is hidden under the surface.  (The
+                # height is measured to first order, which is a little off where the
+                # surface is strongly curved.)
+                self.assertGreater(pretzel.LIFT, 0.75 * pretzel.TUBE)
+                for curve in picture.alpha:
+                    for p in curve["points"]:
+                        self.assertAlmostEqual(picture.height(p), pretzel.LIFT, delta=0.2 * pretzel.LIFT)
+                for pieces in picture.beta:
+                    closed = [p for piece in pieces for p in piece["points"][:-1]]
+                    for p, q in zip(closed, closed[1:] + closed[:1]):
+                        self.assertAlmostEqual(picture.height(p), pretzel.LIFT, delta=0.2 * pretzel.LIFT)
+                        self.assertLess(math.dist(p, q), 1.6 * pretzel.SPACING)
+                        middle = tuple((x + y) / 2 for x, y in zip(p, q))
+                        self.assertGreater(picture.height(middle), 0.7 * pretzel.LIFT)
+                    # ... and they are smooth: measured in the tangent plane of the surface,
+                    # a curve never turns by more than 30 degrees from one point to the next
+                    # (before the curves were smoothed there were turns of more than 150)
+                    for a, b, c in zip(closed[-1:] + closed[:-1], closed, closed[1:] + closed[:1]):
+                        n = pretzel._unit(picture.gradient(b))
+                        u, v = pretzel._add(b, a, -1.0), pretzel._add(c, b, -1.0)
+                        u = pretzel._unit(pretzel._add(u, n, -pretzel._dot(u, n)))
+                        v = pretzel._unit(pretzel._add(v, n, -pretzel._dot(v, n)))
+                        turn = math.degrees(math.acos(max(-1.0, min(1.0, pretzel._dot(u, v)))))
+                        self.assertLess(turn, 30.0)
+                # The smoothing has not changed the curves: the curve of a relator passes
+                # the belt of a hoop once for every letter of that generator ...
+                closed = [[p for piece in pieces for p in piece["points"][:-1]] for pieces in picture.beta]
+                for r, curve in enumerate(closed):
+                    for i, hoop in enumerate(picture.hoops):
+                        side = []
+                        for p in curve:
+                            dist, s = hoop.distance(p)
+                            on_hoop = dist < 1.5 * hoop.r and 0.2 < s / hoop.length < 0.8
+                            side.append((s > hoop.length / 2) if on_hoop else None)
+                        passages = sum(1 for x, y in zip(side, side[1:] + side[:1])
+                                       if x is not None and y is not None and x != y)
+                        self.assertEqual(passages, sum(1 for letter in rels[r] if letter in gens[i]))
+                # ... and the curves do not meet: a point of a curve is further than two
+                # radii of the curves from every segment of a curve, except from those
+                # near it on its own curve (less than 0.2 along it; so that they are not
+                # drawn into each other either; two segments that cross would have an
+                # end closer than that to the other one)
+                for c, curve in enumerate(closed):
+                    length = sum(math.dist(p, q) for p, q in zip(curve, curve[1:] + curve[:1]))
+                    next_to = math.ceil(0.2 * len(curve) / length)
+                    for i, p in enumerate(curve):
+                        for c2, other in enumerate(closed):
+                            for j, (a, b) in enumerate(zip(other, other[1:] + other[:1])):
+                                if c2 == c and min((i - j) % len(curve), (j + 1 - i) % len(curve)) <= next_to:
+                                    continue
+                                if abs(p[0] - a[0]) > 0.2 or abs(p[1] - a[1]) > 0.2 or abs(p[2] - a[2]) > 0.2:
+                                    continue
+                                self.assertGreater(pretzel._point_segment(p, a, b)[0], 2 * pretzel.TUBE)
                 # each strand twists by at most the allowed amount around its hoop
                 for st in picture.strands:
                     for s in st.values():
                         self.assertLessEqual(abs(s["twist"]), pretzel.MAX_TWIST + 0.4)
                 # the surface has the right genus
-                self.assertEqual(picture.genus(h=0.16), d.g)
+                self.assertEqual(picture.genus(h=mesh), d.g)
+
+    def test_curves_are_tidied(self):
+        # a circle of radius 1 with 60 points, as a closed curve of three pieces
+        circle = [(math.cos(2 * math.pi * k / 60), math.sin(2 * math.pi * k / 60), 0.0) for k in range(60)]
+
+        def with_way_round(far):
+            # after the point 10 the curve goes out by ``far``, comes back and goes on
+            x, y, z = circle[10]
+            out = [(x * (1 + far * t), y * (1 + far * t), 0.005 * k) for k, t in enumerate((0.5, 1.0, 0.5, 0.0), 1)]
+            return circle[:11] + out + circle[11:]
+
+        # a spike is taken out; the piece that began on it begins where it began
+        points, starts = pretzel.Pretzel._untangled(with_way_round(0.1), [0, 12, 40])
+        self.assertEqual(points, circle)
+        self.assertEqual(starts, [0, 10, 36])
+        # a way round that is wider than KNOT is not a knot (it may go round a hoop)
+        wide = with_way_round(3 * pretzel.KNOT)
+        self.assertEqual(pretzel.Pretzel._untangled(wide, [0, 12, 40]), (wide, [0, 12, 40]))
+        # even distances along the curve; the pieces begin at the nearest points
+        points, starts = pretzel.Pretzel._even(circle[:20] + circle[20::4], [0, 20, 25])
+        steps = [math.dist(p, q) for p, q in zip(points, points[1:] + points[:1])]
+        self.assertLess(max(steps), pretzel.SPACING)
+        self.assertLess(max(steps) - min(steps), 0.05 * pretzel.SPACING)
+        self.assertEqual(starts[0], 0)
+        self.assertLess(math.dist(points[starts[1]], circle[20]), pretzel.SPACING)
+        self.assertLess(math.dist(points[starts[2]], circle[40]), pretzel.SPACING)
+        # a short curve gets 24 points at least, and every piece a segment
+        points, starts = pretzel.Pretzel._even([(0.1 * p[0], 0.1 * p[1], 0.0) for p in circle], [0, 1, 2, 59])
+        self.assertEqual(len(points), 24)
+        self.assertEqual(starts, [0, 1, 2, 23])
+
+    def test_hoops_keep_apart(self):
+        # in <a, b, c | ab, c, c> a foot of the hoop of a lies next to a foot of the hoop
+        # of b; at their usual thickness the two hoops would grow together above the
+        # feet, and the curve that passes from one to the other would be buried there
+        gens, rels = check.parse_presentation(["ab", "c", "c"])
+        picture = pretzel.Pretzel(heegaard.diagram_for_presentation(gens, rels, relax_iterations=120))
+        a, b = picture.hoops[0], picture.hoops[1]
+        near = min(math.dist(p, q) for p in (a.P, a.Q) for q in (b.P, b.Q))
+        self.assertLess(near, 2 * pretzel.FAT)
+        self.assertLess(a.r + b.r + 2 * pretzel.BLEND, near)
+        for k in range(1, 40):
+            p = a.centre(a.length * k / 40)
+            self.assertGreater(b.distance(p)[0], a.r + b.r + 2 * pretzel.BLEND)
 
     def test_page(self):
         gens, rels = check.parse_presentation(["BBa", "Ab"])
