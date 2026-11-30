@@ -944,6 +944,94 @@ class BouquetTests(unittest.TestCase):
                 self.assertEqual(len(scene["arrows"]), len(arrows))
                 self.assertEqual(picture.genus(h=0.15), d.g)
 
+    @staticmethod
+    def _passages_along_belts(picture):
+        """For every belt, the gaps between the points where the beta-curves pass it, as
+        angles around the tube, in the order around the belt."""
+        out = []
+        for ring in picture.hoops:
+            angles = []
+            for pieces in picture.beta:
+                points = [p for piece in pieces for p in piece["points"][:-1]]
+                for p, q in zip(points, points[1:] + points[:1]):
+                    (dp, sp), (dq, sq) = ring.distance(p), ring.distance(q)
+                    if max(dp, dq) < 1.5 * ring.r and 0.2 < sp / ring.length < 0.8 and 0.2 < sq / ring.length < 0.8 \
+                            and (sp > ring.length / 2) != (sq > ring.length / 2):
+                        angles.append(bouquet.Bouquet._belt_angle(ring, p) % (2 * math.pi))
+            angles.sort()
+            out.append([(b - a) % (2 * math.pi) for a, b in zip(angles, angles[1:] + angles[:1])])
+        return out
+
+    @staticmethod
+    def _spacing(picture):
+        """For every point of the beta-curves, the distance to the nearest point of another
+        strand (of another curve, or of its own curve further than 0.6 along it); sorted."""
+        curves = [[p for piece in pieces for p in piece["points"][:-1]] for pieces in picture.beta]
+        out = []
+        for c, curve in enumerate(curves):
+            n = len(curve)
+            length = sum(math.dist(p, q) for p, q in zip(curve, curve[1:] + curve[:1]))
+            own = math.ceil(0.6 * n / length)
+            for i, p in enumerate(curve[::3]):
+                i *= 3
+                out.append(min(math.dist(p, q) for c2, other in enumerate(curves) for j, q in enumerate(other)
+                               if c2 != c or min(abs(i - j), n - abs(i - j)) > own))
+        return sorted(out)
+
+    def test_curves_spread_out_evenly(self):
+        # The curve of a^7 runs seven times around the ring.  Pushed apart, its strands
+        # lie evenly around the tube, along the whole ring; without the push they are
+        # pulled to the hole, where the ring is shortest
+        gens, rels, d = self._diagram(["aaaaaaa"])
+        picture = bouquet.Bouquet(d)
+        self.assertTrue(picture.spread)
+        gaps = self._passages_along_belts(picture)[0]
+        self.assertEqual(len(gaps), 7)
+        self.assertLess(max(gaps) / min(gaps), 1.3)
+        near = self._spacing(picture)
+        self.assertGreater(near[0], 0.25)                 # evenly: 2 * 0.4 * sin(pi / 7) = 0.35 apart
+        spread, rounds = bouquet.SPREAD, bouquet.AFTER
+        bouquet.SPREAD, bouquet.AFTER = 0, pretzel.SMOOTHING
+        try:
+            unspread = bouquet.Bouquet(d)
+        finally:
+            bouquet.SPREAD, bouquet.AFTER = spread, rounds
+        gaps = self._passages_along_belts(unspread)[0]
+        self.assertGreater(max(gaps) / min(gaps), 3.0)
+        self.assertLess(self._spacing(unspread)[0], 0.1)
+        # Two curves around two rings: the passages lie evenly along each belt, and
+        # nowhere are two strands much closer to each other than in most places
+        gens, rels, d = self._diagram(["aBBaBBaB", "BaBaB"])
+        picture = bouquet.Bouquet(d)
+        for gaps in self._passages_along_belts(picture):
+            self.assertLess(max(gaps) / min(gaps), 1.6)
+        near = self._spacing(picture)
+        self.assertGreater(near[0], 0.2)
+        self.assertGreater(near[len(near) // 20], 0.75 * near[len(near) // 2])
+        # the curves were pushed in this many rounds (fewer if they came to rest)
+        self.assertLessEqual(picture.rounds, bouquet.SPREAD)
+
+    def test_the_curves_are_only_smoothed_if_the_push_goes_wrong(self):
+        gens, rels, d = self._diagram(["BBa", "Ab"])
+        spread = bouquet.Bouquet._spread
+
+        def wrong(self, curves, marks, pins, rounds=None):
+            # pull a curve over a belt: it then passes the belt twice more
+            spread(self, curves, marks, pins, rounds)
+            ring = pins[0][0]
+            k = marks[0][1] - 2
+            curves[0][k] = self.project(ring.belt(1.5))
+
+        bouquet.Bouquet._spread = wrong
+        try:
+            picture = bouquet.Bouquet(d)
+        finally:
+            bouquet.Bouquet._spread = spread
+        self.assertFalse(picture.spread)
+        for r in range(len(rels)):
+            for i in range(d.g):
+                self.assertEqual(picture.passages(r, i), sum(1 for letter in rels[r] if letter in gens[i]))
+
     def test_the_older_picture_stands_in(self):
         gens, rels, d = self._diagram(["BBa", "Ab"])
         verify = bouquet.Equator.verify

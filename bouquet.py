@@ -659,6 +659,18 @@ class Equator:
 
 THICK = 0.40          # radius of the tubes; the circles they are drawn around have radius 1
 SOFT = 0.05           # width of the transition where two rings meet
+# the beta-curves spread out evenly (``Bouquet._smooth``)
+PUSH = 0.02           # how strongly they push each other apart, compared with the pull that keeps
+                      # each of them taut
+REACH = 1.2           # how far the push reaches
+NEAR = 0.4            # nearer than this, the push is summed point by point
+FAR = 4               # further away, over every FAR-th point
+SPREAD = 150          # rounds of pushing and pulling, at most
+STILL = 0.002         # ... they end earlier when no point moves further sideways than this
+DAMP = 1.0            # a point moves this part of the way that a Newton step would take it
+STRIDE = 0.5          # but never further than this many times COARSE in one round
+COARSE = 0.1          # distance between the points of a curve while they are pushed
+AFTER = 12            # rounds of smoothing afterwards (as on the older picture)
 GRID = 0.16           # size of the triangles of the mesh of a sheet
 
 
@@ -1058,15 +1070,256 @@ class Bouquet(pretzel.Pretzel):
                 if math.dist(piece["points"][-1], following["points"][0]) > 1e-6:
                     raise ValueError("the pieces of a curve do not meet at the belt")
                 following["points"][0] = piece["points"][-1]
+        # The curves are spread out and smoothed.  Should that go wrong, they are only
+        # smoothed, as on the older picture
+        drawn = [[dict(piece, points=list(piece["points"])) for piece in pieces] for pieces in self.beta]
+        self.spread = True
         self._smooth()
-        # the smoothing must not have pulled a curve over a belt, and the curves as they
-        # are drawn must not meet (two that cross come closer than this)
+        if not self._fine():
+            self.beta, self.spread = drawn, False
+            pretzel.Pretzel._smooth(self)
+            if not self._fine():
+                raise ValueError("the curves could not be drawn on the rings")
+
+    def _fine(self):
+        """Whether the curves as they are drawn pass the belts as their relators say (the
+        smoothing must not have pulled a curve over a belt) and keep apart (two curves
+        that cross come closer than this)."""
+        d = self.d
         for r, pieces in enumerate(self.beta):
             for i in range(d.g):
                 if self.passages(r, i) != sum(1 for letter in d.rels[r] if letter in d.gens[i]):
-                    raise ValueError("a curve does not pass the belts as its relator says")
-        if self.apart() <= 2 * pretzel.TUBE:
-            raise ValueError("two curves come too close to each other")
+                    return False
+        return self.apart() > 2 * pretzel.TUBE
+
+    # -- the curves push each other apart
+    def _smooth(self):
+        """Spread the beta-curves evenly over the surface, then smooth them.
+
+        The curves are treated as if they carried an electric charge: every point is
+        pushed away from the points of the other curves (and of its own curve further
+        along it) by a force that falls off as one over the square of the distance and
+        fades out at the distance REACH.  At the same time every curve is pulled taut,
+        like a rubber band.  So the curves spread out over the room they have until
+        they lie evenly side by side where they run in parallel; the pull keeps them
+        smooth and keeps a curve that has room from wandering.  The points where a
+        curve passes a belt stay on the belt and move along it, so the passages along
+        a belt spread out evenly as well.  No point moves further than 0.4 of its
+        distance from the nearest other curve in one round, so the curves cannot pass
+        through each other.  Afterwards the curves are smoothed as on the older
+        picture, with fewer rounds (``pretzel.Pretzel._smooth``)."""
+        d = self.d
+        curves, marks, pins = [], [], []
+        for pieces in self.beta:
+            points, starts = [], []
+            for piece in pieces:
+                starts.append(len(points))
+                points += piece["points"][:-1]
+            points, starts = self._even_pieces(points, starts, COARSE)
+            curves.append(points)
+            marks.append(starts)
+            pins.append([self.hoops[d.vertex_of[d.arcs[piece["index"]]["exit"]] // 2] for piece in pieces])
+        self._spread(curves, marks, pins)
+        for c, pieces in enumerate(self.beta):
+            points, starts = self._even_pieces(curves[c], marks[c], pretzel.SPACING)
+            for k, piece in enumerate(pieces):
+                end = starts[k + 1] if k + 1 < len(starts) else len(points)
+                piece["points"] = [points[i % len(points)] for i in range(starts[k], end + 1)]
+        rounds = pretzel.SMOOTHING
+        pretzel.SMOOTHING = AFTER
+        try:
+            pretzel.Pretzel._smooth(self)
+        finally:
+            pretzel.SMOOTHING = rounds
+
+    @staticmethod
+    def _even_pieces(points, starts, spacing):
+        """The closed curve with the points of every piece at equal distances, about
+        ``spacing`` apart; the pieces begin at the same points as before (on the belts).
+        Returns the new points and the indices at which the pieces begin."""
+        out, new = [], []
+        n = len(points)
+        for k, s in enumerate(starts):
+            end = starts[k + 1] if k + 1 < len(starts) else n
+            piece = [points[i % n] for i in range(s, end + 1)]
+            along = [0.0]
+            for p, q in zip(piece, piece[1:]):
+                along.append(along[-1] + math.dist(p, q))
+            m = max(2, int(math.ceil(along[-1] / spacing)))
+            new.append(len(out))
+            j = 0
+            for t in range(m):
+                target = along[-1] * t / m
+                while j < len(piece) - 2 and along[j + 1] < target:
+                    j += 1
+                step = along[j + 1] - along[j]
+                u = (target - along[j]) / step if step > 0 else 0.0
+                out.append(_add(_scale(piece[j], 1 - u), piece[j + 1], u))
+        return out, new
+
+    def _spread(self, curves, marks, pins, rounds=None):
+        """The rounds of pushing and pulling (see ``_smooth``), on the curves (lists of
+        points, changed in place) whose pieces begin at the points ``marks`` on the belts
+        of the rings ``pins``.
+
+        Every point carries the charge of its piece of curve.  The push of the points
+        nearer than NEAR is summed point by point; the push from further away (up to
+        REACH) is summed over every FAR-th point only, with FAR times the charge, and
+        found anew every FAR rounds only: it hardly changes from one round to the next.
+        A point moves by its force divided by how fast the force changes when it moves
+        (a Newton step, damped by half): where curves are close, the push changes fast
+        and a large force moves a point only a little, so the points do not overshoot
+        and the curves do not begin to wave; where they are far apart, the pull decides."""
+        rounds = SPREAD if rounds is None else rounds
+        self.rounds = 0
+        reach2, near2 = REACH * REACH, NEAR * NEAR
+        close = 3 * COARSE
+        push, push_far = PUSH * COARSE, PUSH * FAR * COARSE
+        furthest = STRIDE * COARSE
+        up, far = {}, {}
+
+        def cells(points_of, size):
+            grid = {}
+            for c, i, p in points_of:
+                grid.setdefault((int(math.floor(p[0] / size)), int(math.floor(p[1] / size)),
+                                 int(math.floor(p[2] / size))), []).append((c, i, p[0], p[1], p[2]))
+            return grid
+
+        around = [(dx, dy, dz) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)]
+
+        for done in range(rounds):
+            if done % 10 == 9:
+                for c in range(len(curves)):
+                    curves[c], marks[c] = self._even_pieces(curves[c], marks[c], COARSE)
+                up, far = {}, {}
+            grid = cells(((c, i, p) for c, points in enumerate(curves) for i, p in enumerate(points)), NEAR)
+            if not far or done % FAR == 0:
+                sparse = cells(((c, i, p) for c, points in enumerate(curves) for i, p in enumerate(points) if i % FAR == 0),
+                               REACH)
+                far = {}
+            ownership = []
+            for c, points in enumerate(curves):
+                n = len(points)
+                length = sum(math.dist(p, q) for p, q in zip(points, points[1:] + points[:1]))
+                ownership.append((n, int(math.ceil(1.5 * NEAR * n / length))))
+            moves, moved = [], 0.0
+            for c, points in enumerate(curves):
+                n, own = ownership[c]
+                pinned = dict(zip(marks[c], pins[c]))
+                for i, p in enumerate(points):
+                    a, b = points[i - 1], points[(i + 1) % n]
+                    # the pull, with the stiffness 1
+                    fx = 0.5 * (a[0] + b[0]) - p[0]
+                    fy = 0.5 * (a[1] + b[1]) - p[1]
+                    fz = 0.5 * (a[2] + b[2]) - p[2]
+                    stiff = 1.0
+                    room = float("inf")
+                    px, py, pz = p
+                    kx, ky, kz = int(math.floor(px / NEAR)), int(math.floor(py / NEAR)), int(math.floor(pz / NEAR))
+                    for dx, dy, dz in around:
+                        bucket = grid.get((kx + dx, ky + dy, kz + dz))
+                        if bucket is None:
+                            continue
+                        for c2, j, qx, qy, qz in bucket:
+                            if c2 == c:
+                                gap = i - j
+                                if gap < 0:
+                                    gap = -gap
+                                if gap <= own or n - gap <= own:
+                                    continue
+                            ex, ey, ez = px - qx, py - qy, pz - qz
+                            r2 = ex * ex + ey * ey + ez * ez
+                            if r2 >= near2:
+                                continue
+                            r = math.sqrt(r2) + 1e-12
+                            if r < close:
+                                other = curves[c2]
+                                q, nxt = other[j], other[(j + 1) % len(other)]
+                                room = min(room, pretzel._point_segment(p, q, nxt)[0],
+                                           pretzel._point_segment(q, a, p)[0], pretzel._point_segment(q, p, b)[0])
+                            w = 1.0 - r2 / reach2
+                            s = push * w * w / (r2 * r)
+                            fx += s * ex
+                            fy += s * ey
+                            fz += s * ez
+                            stiff += 2.0 * s / r
+                    if (c, i) not in far:
+                        gx = gy = gz = k = 0.0
+                        kx, ky, kz = int(math.floor(px / REACH)), int(math.floor(py / REACH)), int(math.floor(pz / REACH))
+                        for dx, dy, dz in around:
+                            bucket = sparse.get((kx + dx, ky + dy, kz + dz))
+                            if bucket is None:
+                                continue
+                            for c2, j, qx, qy, qz in bucket:
+                                ex, ey, ez = px - qx, py - qy, pz - qz
+                                r2 = ex * ex + ey * ey + ez * ez
+                                if r2 < near2 or r2 >= reach2:
+                                    continue
+                                if c2 == c:
+                                    gap = i - j
+                                    if gap < 0:
+                                        gap = -gap
+                                    if gap <= own or n - gap <= own:
+                                        continue
+                                r = math.sqrt(r2)
+                                w = 1.0 - r2 / reach2
+                                s = push_far * w * w / (r2 * r)
+                                gx += s * ex
+                                gy += s * ey
+                                gz += s * ez
+                                k += 2.0 * s / r
+                        far[c, i] = (gx, gy, gz, k)
+                    gx, gy, gz, k = far[c, i]
+                    fx, fy, fz, stiff = fx + gx, fy + gy, fz + gz, stiff + k
+                    fx, fy, fz = DAMP * fx / stiff, DAMP * fy / stiff, DAMP * fz / stiff
+                    if (c, i) not in up:
+                        g = self.gradient(p)
+                        slope = math.sqrt(g[0] ** 2 + g[1] ** 2 + g[2] ** 2)
+                        up[c, i] = ((-g[0] / slope, -g[1] / slope, -g[2] / slope), slope) if slope > 1e-9 else None
+                    normal = up[c, i]
+                    if normal is not None:
+                        (nx, ny, nz), slope = normal
+                        t = fx * nx + fy * ny + fz * nz
+                        fx, fy, fz = fx - t * nx, fy - t * ny, fz - t * nz
+                    limit = min(furthest, 0.4 * room)
+                    ring = pinned.get(i)
+                    if ring is not None:
+                        # along the belt only: phi grows in the direction u
+                        phi = self._belt_angle(ring, p)
+                        u = _add(_scale(ring.e1, math.sin(phi)), ring.m, math.cos(phi))
+                        along = max(-limit, min(limit, fx * u[0] + fy * u[1] + fz * u[2]))
+                        moves.append((c, i, ("belt", ring, phi + along / ring.r)))
+                        moved = max(moved, abs(along))
+                        continue
+                    size = math.sqrt(fx * fx + fy * fy + fz * fz)
+                    if size > limit:
+                        fx, fy, fz = fx * limit / size, fy * limit / size, fz * limit / size
+                    moves.append((c, i, (p[0] + fx, p[1] + fy, p[2] + fz)))
+                    # how far it moves sideways (moving along the curve changes nothing)
+                    tx, ty, tz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+                    t = (fx * tx + fy * ty + fz * tz) / max(tx * tx + ty * ty + tz * tz, 1e-18)
+                    moved = max(moved, math.sqrt((fx - t * tx) ** 2 + (fy - t * ty) ** 2 + (fz - t * tz) ** 2))
+            for c, i, q in moves:
+                if q[0] == "belt":
+                    ring, phi = q[1], q[2]
+                    curves[c][i] = self.project(ring.belt(phi))
+                    continue
+                normal = up[c, i]
+                if normal is None:
+                    curves[c][i] = q
+                    continue
+                (nx, ny, nz), slope = normal
+                lift = max(-furthest, min(furthest, pretzel.LIFT + self.field(q) / slope))
+                curves[c][i] = (q[0] + lift * nx, q[1] + lift * ny, q[2] + lift * nz)
+            self.rounds = done + 1
+            if moved < STILL:
+                break
+
+    @staticmethod
+    def _belt_angle(ring, p):
+        """The angle phi of the point of the belt of the ring nearest to p (see ``Ring.belt``)."""
+        v = (p[0] - ring.C[0] - ring.rho * ring.e1[0], p[1] - ring.C[1] - ring.rho * ring.e1[1], p[2] - ring.C[2])
+        return math.atan2(_dot(v, ring.m), -_dot(v, ring.e1))
 
     def passages(self, r, i):
         """How often the curve of the relator r passes the belt of the ring of the generator i."""
