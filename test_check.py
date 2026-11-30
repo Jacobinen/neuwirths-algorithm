@@ -103,11 +103,22 @@ class CliTests(unittest.TestCase):
                 self.assertIn("\\begin{tikzpicture}", fh.read())
 
     def test_no_diagram_without_spine(self):
+        # not a spine: there is no Heegaard diagram, and nothing is drawn (L = 1 and L = 3)
+        for rels in (["aaBBB", "ABAbab"], ["a", "ccB", "A"]):
+            with tempfile.TemporaryDirectory() as tmp:
+                result = run_cli(*rels, "--heegaard", "--no-open", "--svg", "d.svg", "--tikz", "d.tex", cwd=tmp)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("NOT the spine", result.stdout)
+                self.assertIn("No Heegaard diagram", result.stdout)
+                self.assertEqual(os.listdir(tmp), [])
+
+    def test_diagram_with_several_components(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = run_cli("aaBBB", "ABAbab", "--heegaard", "--no-open", cwd=tmp)
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("No Heegaard diagram", result.stdout)
-            self.assertEqual(os.listdir(tmp), [])
+            result = run_cli("ab", "ab", "--heegaard", "--no-open", "--svg", "d.svg", "--planar", cwd=tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("IS the spine", result.stdout)
+            self.assertNotIn("WARNING", result.stdout)
+            self.assertEqual(sorted(os.listdir(tmp)), ["d.svg", "heegaard-ab-ab.html"])
 
 
 class DiagramTests(unittest.TestCase):
@@ -124,6 +135,10 @@ class DiagramTests(unittest.TestCase):
         (["ab", "c", "c"], 3, 4),
         (["d", "bA", "C", "dc"], 3, 4),
         (["aA", "bB"], 4, 8),
+        (["ab", "ab"], 2, 4),
+        (["aa", "bb"], 2, 4),
+        (["da", "b", "c", "c"], 4, 5),          # a component inside a face of another one
+        (["C", "BDb", "c", "a"], 4, 6),         # ... which is a single disk with a loop
     ]
 
     def _diagram(self, rels):
@@ -146,10 +161,13 @@ class DiagramTests(unittest.TestCase):
                 # the arcs follow the relators: exit dart of a letter, entry dart of the next
                 for arc in d.arcs:
                     self.assertEqual(d.Amap[arc["exit"]], arc["entry"])
-                # disks are visible
-                for layout in d.layouts:
-                    for r in layout["radii"].values():
-                        self.assertGreater(r, 0.03)
+                # one picture with all the disks, and the disks are visible
+                self.assertEqual(sorted(d.layout["centres"]), list(range(2 * d.g)))
+                self.assertEqual(sorted(d.layout["edges"]), list(range(len(d.arcs))))
+                for r in d.layout["radii"].values():
+                    self.assertGreater(r, 0.03)
+                # ... in which the components lie as the placement F says
+                self.assertEqual(d.drawn_regions(), d.regions)
                 # the placement of the components: L - 1 joins, every region has at most one
                 # face of each component
                 self.assertEqual(sum(len(region) - 1 for region in d.regions), L - 1)
@@ -161,62 +179,116 @@ class DiagramTests(unittest.TestCase):
                 AC, BC = d.A.right_action_product(d.C), d.B.right_action_product(d.C)
                 self.assertEqual(neuwirthcheck.count_orbits_3(AC, BC, d.F), 1)
 
-    @staticmethod
-    def _winding_number(point, polygon):
-        total = 0.0
-        for p, q in zip(polygon, polygon[1:] + polygon[:1]):
-            turn = math.atan2(q[1] - point[1], q[0] - point[0]) - math.atan2(p[1] - point[1], p[0] - point[0])
-            total += (turn + math.pi) % (2 * math.pi) - math.pi
-        return round(total / (2 * math.pi))
-
-    def test_markers_of_the_joined_regions(self):
+    def test_pictures_of_several_components(self):
         for rels, L, regions in self.CASES:
             if L == 1:
                 continue
             with self.subTest(rels=rels):
                 d = self._diagram(rels)
-                marked = 0
-                for layout in d.layouts:
-                    # The boundary walk of a face keeps the face on its right.  So a point of a
-                    # bounded face has winding number -1 around the boundary of its own face
-                    # and +1 around the boundary of the unbounded face, which runs once
-                    # around the whole component: this is how the outer face of the panel
-                    # and the stars are checked.
-                    outer = d._face_boundary(layout["outer"], layout["edges"])
-                    for fi in layout["faces"][1:]:
-                        boundary = d._face_boundary(fi, layout["edges"])
-                        if fi in d.tube_faces:
-                            marked += 1
-                            point = layout["face_points"][fi]           # where the star is drawn
-                        else:
-                            point = d._point_in_face(fi, layout["edges"], layout["centres"], layout["radii"])
-                        self.assertEqual(self._winding_number(point, boundary), -1)
-                        self.assertEqual(self._winding_number(point, outer), 1)
-                        # ... and it is not hidden by a disk
-                        for v in layout["vertices"]:
-                            self.assertGreater(math.dist(point, layout["centres"][v]), layout["radii"][v])
-                    marked += layout["outer"] in d.tube_faces
-                self.assertEqual(marked, len(d.tube_faces))
+                # one diagram on one sphere: no panels, no marks for regions to be joined
                 svg = d.to_svg()
-                self.assertEqual(svg.count("&#8727;"), len(d.tube_faces))
-                # regions are numbered when there are several of them
-                for k in range(1, len(d.regions) + 1):
-                    numbered = svg.count('&#8727;<tspan font-size="17" baseline-shift="sub">%d</tspan>' % k)
-                    self.assertEqual(numbered, len(d.regions[k - 1]) if len(d.regions) > 1 else 0)
-                self.assertEqual(d.to_tikz().count("\\ast"), len(d.tube_faces))
-                self.assertIn("F = " + d.F.cycle_string(), d.to_html())
+                root = ET.fromstring(svg)
+                self.assertEqual(len([el for el in root.iter() if el.tag.endswith("circle") and
+                                      el.get("stroke") == "#222"]), 2 * d.g)
+                self.assertEqual(len([el for el in root.iter() if el.tag.endswith("rect")]), 1)   # background
+                self.assertNotIn("&#8727;", svg)
+                tikz = d.to_tikz()
+                self.assertEqual(tikz.count("\\draw[disk]"), 2 * d.g)
+                self.assertNotIn("\\ast", tikz)
+                self.assertNotIn("rectangle", tikz)
+                page = d.to_html()
+                self.assertIn("F = " + d.F.cycle_string(), page)
+                self.assertNotIn("&#8727;", page)
+
+    def _drawn_by_hand(self, d, above, position):
+        """Replace the layout of the diagram of <a, b | ab, ab> by a drawing made by hand.
+
+        The diagram has two components, each of them two disks joined by two arcs (an eye).
+        position[c] = (x, y, w, h): the disks of the component c are put at (x, y) and
+        (x + w, y); the arc that contains the dart above[c] runs above the line through
+        them, up to the height h, and the other arc below it."""
+        centres, edges = {}, {}
+        for c, comp in enumerate(d.components):
+            x, y, w, h = position[c]
+            left, right = sorted({d.vertex_of[e] for e in comp})
+            centres[left], centres[right] = (x, y), (x + w, y)
+            for idx, arc in enumerate(d.arcs):
+                if arc["exit"] not in comp:
+                    continue
+                s = 1.0 if above[c] in (arc["exit"], arc["entry"]) else -1.0
+                pts = [(x, y), (x + 0.1 * w, y + 0.3 * s * h), (x + 0.25 * w, y + s * h), (x + 0.5 * w, y + s * h),
+                       (x + 0.75 * w, y + s * h), (x + 0.9 * w, y + 0.3 * s * h), (x + w, y)]
+                edges[idx] = pts if d.vertex_of[arc["exit"]] == left else pts[::-1]
+        d.layout = dict(d.layout, centres=centres, edges=edges)
+
+    def test_regions_are_read_off_from_a_drawing(self):
+        # The check of the pictures, drawn_regions, is itself checked on drawings made by hand.
+        # For <a, b | ab, ab>: A = (1,7)(2,8)(3,5)(4,6) and C = (1,2)(3,4)(5,6)(7,8); the darts
+        # 1, 2 lie on the disk a, 3, 4 on b, 5, 6 on a-bar and 7, 8 on b-bar.  The faces (the
+        # cycles of e -> A(C(e))) are 0 = {1,8}, 1 = {2,7} on the component of a and b-bar and
+        # 2 = {3,6}, 3 = {4,5} on the component of a-bar and b.  The face of a dart is the sector
+        # counter-clockwise after it.  The left-hand disk is a in the first component and
+        # a-bar in the second; there the upper arc leaves to the upper right and the lower
+        # arc to the lower right, so the sector after the dart of the upper arc goes round the
+        # outside of the eye and the sector after the dart of the lower arc is its inside:
+        #
+        #   upper arc     {1,7}  {2,8}  {3,5}  {4,6}
+        #   its dart        1      2      5      6       (on the left-hand disk)
+        #   outside face    0      1      3      2
+        #   inside face     1      0      2      3
+        gens, rels = check.parse_presentation(["ab", "ab"])
+        d = heegaard.diagram_for_presentation(gens, rels, relax_iterations=60)
+        self.assertEqual(d.A.cycle_string(), "(1,7)(2,8)(3,5)(4,6)")
+        self.assertEqual(d.faces, [[1, 8], [2, 7], [3, 6], [4, 5]])
+        self.assertEqual([d.vertex_darts[v] for v in range(4)], [[1, 2], [5, 6], [3, 4], [7, 8]])
+        self.assertEqual([sorted(comp) for comp in d.components], [[1, 2, 7, 8], [3, 4, 5, 6]])
+        outside = {1: 0, 2: 1, 3: 3, 4: 2}
+        inside = {1: 1, 2: 0, 3: 2, 4: 3}
+        big, small, far = (0.0, 0.0, 4.0, 2.0), (1.2, 0.0, 1.6, 0.4), (10.0, 0.0, 4.0, 2.0)
+        for first in (1, 2):
+            for second in (3, 4):
+                with self.subTest(first=first, second=second):
+                    # side by side: the two outside faces are one region
+                    self._drawn_by_hand(d, (first, second), [big, far])
+                    self.assertEqual(d.drawn_regions(), [sorted([outside[first], outside[second]])])
+                    # the second eye inside the first one: the inside face of the first and
+                    # the outside face of the second
+                    self._drawn_by_hand(d, (first, second), [big, small])
+                    self.assertEqual(d.drawn_regions(), [sorted([inside[first], outside[second]])])
+                    # the first eye inside the second one
+                    self._drawn_by_hand(d, (first, second), [small, big])
+                    self.assertEqual(d.drawn_regions(), [sorted([outside[first], inside[second]])])
+        # The two placements that give a Heegaard diagram are {0, 3} and {1, 2} (Neuwirth's
+        # condition (i)): side by side, with the disks a and a-bar on the left, these are the
+        # drawings in which the arcs of the darts 1 and 3, the two arcs of the first
+        # beta-curve, are both above or both below.
+        A, B, C = d.A, d.B, d.C
+        AC, BC = A.right_action_product(C), B.right_action_product(C)
+        good = []
+        for G in neuwirthcheck.all_F(A, C):
+            if neuwirthcheck.count_orbits_3(AC, BC, G) == 1:
+                good.append(heegaard.HeegaardDiagram(gens, rels, d.p, A, B, C, relax_iterations=60, F=G).regions)
+        self.assertEqual(sorted(good), [[[0, 3]], [[1, 2]]])
 
     def test_the_placement_can_be_given(self):
         gens, rels = check.parse_presentation(["AB", "AB"])
         A, B, C = neuwirthcheck.neuwirth_data(gens, rels)
         p, Ap, F = neuwirthcheck.find_2_spine(A, B, C)
-        # every placement can be drawn, also the ones for which the beta-curves separate
+        AC, BC = Ap.right_action_product(C), B.right_action_product(C)
+        # a placement is drawn if and only if it gives a Heegaard diagram; then the picture
+        # shows that placement
         drawn = set()
         for G in neuwirthcheck.all_F(Ap, C):
-            d = heegaard.HeegaardDiagram(gens, rels, p, Ap, B, C, relax_iterations=60, F=G)
-            self.assertEqual(len(d.regions), 1)
-            drawn.add(tuple(d.regions[0]))
-        self.assertEqual(len(drawn), 4)
+            if neuwirthcheck.count_orbits_3(AC, BC, G) == 1:
+                d = heegaard.HeegaardDiagram(gens, rels, p, Ap, B, C, relax_iterations=60, F=G)
+                self.assertEqual(len(d.regions), 1)
+                self.assertEqual(d.drawn_regions(), d.regions)
+                self.assertEqual(d.crossings(), 0)
+                drawn.add(tuple(d.regions[0]))
+            else:
+                with self.assertRaises(ValueError):
+                    heegaard.HeegaardDiagram(gens, rels, p, Ap, B, C, relax_iterations=60, F=G)
+        self.assertEqual(len(drawn), 2)
         # without F the diagram looks for a placement that gives a Heegaard diagram
         d = heegaard.HeegaardDiagram(gens, rels, p, Ap, B, C, relax_iterations=60)
         self.assertEqual(d.F, F)
@@ -227,6 +299,38 @@ class DiagramTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             heegaard.HeegaardDiagram(gens, rels, p, Ap, B, C, relax_iterations=60,
                                      F=Permutation("(1,2)"))
+
+    def test_only_heegaard_diagrams_are_drawn(self):
+        # condition (ii) fails: the arcs cannot be drawn on a sphere
+        gens, rels = check.parse_presentation(["aaBBB", "ABAbab"])
+        A, B, C = neuwirthcheck.neuwirth_data(gens, rels)
+        identity = Permutation(list(range(1, len(A) + 1)))
+        self.assertFalse(neuwirthcheck.condition_ii(A, C))
+        with self.assertRaises(ValueError):
+            heegaard.HeegaardDiagram(gens, rels, identity, A, B, C)
+        # (ii) holds, (i) fails for L = 1: the beta-curves disconnect the surface
+        gens, rels = check.parse_presentation(["a", "abAB"])
+        A, B, C = neuwirthcheck.neuwirth_data(gens, rels)
+        self.assertEqual(neuwirthcheck.count_orbits(A, C), 1)
+        refused = 0
+        for p, Ap in neuwirthcheck.configurations(A, C):
+            if neuwirthcheck.condition_ii(Ap, C):
+                self.assertEqual(neuwirthcheck.count_orbits(Ap.right_action_product(C),
+                                                            B.right_action_product(C)), 2)
+                with self.assertRaises(ValueError):
+                    heegaard.HeegaardDiagram(gens, rels, p, Ap, B, C)
+                refused += 1
+        self.assertGreater(refused, 0)
+        # (ii) holds and no placement satisfies (i), L = 3
+        gens, rels = check.parse_presentation(["a", "ccB", "A"])
+        A, B, C = neuwirthcheck.neuwirth_data(gens, rels)
+        identity = Permutation(list(range(1, len(A) + 1)))
+        self.assertTrue(neuwirthcheck.condition_ii(A, C))
+        with self.assertRaises(ValueError):
+            heegaard.HeegaardDiagram(gens, rels, identity, A, B, C)
+        for G in neuwirthcheck.all_F(A, C):
+            with self.assertRaises(ValueError):
+                heegaard.HeegaardDiagram(gens, rels, identity, A, B, C, F=G)
 
     def test_not_a_spine_gives_none(self):
         gens, rels = check.parse_presentation(["aaBBB", "ABAbab"])
@@ -274,19 +378,16 @@ class SurfaceTests(unittest.TestCase):
                 d, sd = self._drawing(rels)
                 self.assertEqual(len(sd.handles), d.g)
                 self.assertEqual(sum(len(h["strands"]) for h in sd.handles), sum(len(w) for w in rels))
-                # the balls are joined by one tube for each join of the placement F, with its
-                # feet on the two balls whose faces it joins
-                self.assertEqual(len(sd.joins), d.L - 1)
-                self.assertEqual(sorted(sd.order), list(range(d.L)))
-                joined = []
-                for region in d.regions:
-                    faces = sorted(region, key=lambda fi: sd.position[d.component_of[d.faces[fi][0]]])
-                    joined += [(d.component_of[d.faces[fa][0]], d.component_of[d.faces[fb][0]])
-                               for fa, fb in zip(faces, faces[1:])]
-                for tube, (ca, cb) in zip(sd.joins, joined):
-                    for foot, ci in ((tube.P, ca), (tube.Q, cb)):
-                        centre, radius = sd.balls[ci]
-                        self.assertLess(math.dist(foot, centre), radius)
+                # one ball, whatever the number of components of the diagram: the feet of all
+                # the handles lie on it, and its only tubes are the g handles
+                centre, radius = sd.ball
+                self.assertEqual(sorted(sd.feet), list(range(2 * d.g)))
+                for foot in sd.feet.values():
+                    self.assertLess(math.dist(foot, centre) + sd.r, radius)
+                svg = ET.fromstring(sd.to_svg())
+                self.assertEqual(len([el for el in svg.iter() if el.tag.endswith("clipPath")]), d.g)
+                self.assertEqual(len([el for el in svg.iter() if el.tag.endswith("circle") and
+                                      el.get("fill") == "url(#ball)"]), 1)
                 for i, h in enumerate(sd.handles):
                     tube = h["tube"]
                     self.assertEqual(sorted(s["sheet"] for s in h["strands"]), list(range(1, d.prev[i] + 1)))
@@ -345,7 +446,8 @@ class PretzelTests(unittest.TestCase):
         self.assertLess(max(abs(h.centre(h.length * k / 20)[2]) for k in range(21)), 1e-9)
 
     def test_pictures(self):
-        for rels, flat in ((["BBa", "Ab"], True), (["B", "Ab"], True), (["aab", "bbA"], None)):
+        for rels, flat in ((["BBa", "Ab"], True), (["B", "Ab"], True), (["aab", "bbA"], None),
+                           (["ab", "ab"], None)):          # the last one has two components
             with self.subTest(rels=rels):
                 gens, rels = check.parse_presentation(rels)
                 d = heegaard.diagram_for_presentation(gens, rels, relax_iterations=120)
@@ -379,8 +481,16 @@ class PretzelTests(unittest.TestCase):
         self.assertIn("three.module.js", page)
         self.assertIn("cut open along the", page)
         self.assertEqual(page.count("<svg"), 2)          # the fallback drawing and the planar diagram
-        # a diagram with several components keeps the drawing of a ball with handles
-        gens, rels = check.parse_presentation(["a", "b", "c"])
+        # the same page for a diagram with several components
+        gens, rels = check.parse_presentation(["ab", "ab"])
+        d = heegaard.diagram_for_presentation(gens, rels, relax_iterations=120)
+        self.assertEqual(d.L, 2)
+        self.assertEqual(d.pretzel().genus(), 2)
+        page = d.to_html()
+        self.assertIn("pretzel-viewer", page)
+        self.assertEqual(page.count("<svg"), 2)
+        # genus 4: the drawing of a ball with handles
+        gens, rels = check.parse_presentation(["d", "bA", "C", "dc"])
         d = heegaard.diagram_for_presentation(gens, rels, relax_iterations=120)
         self.assertIsNone(d.pretzel())
         page = d.to_html()

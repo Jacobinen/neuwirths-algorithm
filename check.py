@@ -162,10 +162,14 @@ def main(argv=None):
         # the regions of the sphere: every join of the placement F makes one region out of two faces
         regions = len(diagram.faces) - (diagram.L - 1)
         if not args.quiet:
+            warning = ""
+            if diagram.crossings():
+                warning = "; WARNING: the drawing has crossings"
+            elif not diagram.rotations_ok() or diagram.drawn_regions() != diagram.regions:
+                warning = "; WARNING: the drawing does not show the diagram correctly"
             print("Heegaard diagram laid out in %.1fs (%d arc%s, %d region%s%s)" % (
                 time.time() - t0, len(diagram.arcs), "" if len(diagram.arcs) == 1 else "s",
-                regions, "" if regions == 1 else "s",
-                "" if diagram.crossings() == 0 else "; WARNING: the drawing has crossings"))
+                regions, "" if regions == 1 else "s", warning))
         written = []
         if args.planar:
             renderer = diagram
