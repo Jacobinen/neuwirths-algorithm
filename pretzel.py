@@ -13,8 +13,17 @@ moves them onto a circle, the rim, and the rim becomes the equator of the body
 to the body as it is and the hoops rise wherever their feet are.  The planar arcs are
 carried along, the strands over the hoops are computed on the hoops themselves, with
 the twists that the cyclic orders of the sheets force, and everything is pushed onto
-the blended surface.  The web page renders the surface with three.js, where it can be
-turned around.
+the blended surface.  A hoop is made thinner when a foot of another hoop lies next
+to one of its feet, so that the two do not grow together.
+
+Every beta-curve is then one closed curve made of arcs and strands.  The strands begin
+where their hoop comes out of the body, the arcs are moved so that they end there
+(``Pretzel._to_feet``: one map for all arcs near a foot, so that they stay apart), and
+the curve has corners where arcs and strands meet and where the maps of the plane are
+not smooth.  It is smoothed on the surface by curve shortening (``Pretzel._smooth``),
+without letting two curves come closer to each other, and it rests on the surface like
+a wire: its centre line runs at the height LIFT outside the surface.  The web page
+renders the surface with three.js, where it can be turned around.
 """
 
 import json
@@ -25,8 +34,13 @@ import surface
 FLAT = 0.72           # the picture is squashed vertically by this factor
 BLEND = 0.09          # width of the transition between the body and the hoops
 TUBE = 0.022          # radius of the drawn curves
-LIFT = 0.012          # curves float this far above the surface
-SAMPLES = 40          # points per strand over a hoop
+APART = 2.6           # curves are pushed apart to this many radii, where there is room
+LIFT = 0.018          # their centre lines run this far outside the surface: they rest on it like wires
+SPACING = 0.05        # distance between neighbouring points of a beta-curve
+KNOT = 0.12           # a way round that stays within this distance and comes back is a knot
+OWN = 0.5             # points of one curve hold each other off only if they are further apart along it
+SMOOTHING = 42        # rounds of smoothing of the beta-curves
+SAMPLES = 40          # points per strand over a hoop, at least
 FAT = 0.38            # radius of the hoops away from the feet
 MAX_TWIST = 1.2       # strands twist at most this much (radians) around a hoop
 ALPHA = "#1f2430"     # colour of the alpha-curves (the beta-curves use the palette of the planar view)
@@ -98,6 +112,17 @@ def _periodic_spline(thetas, values):
         return (m0 * (hk - x) ** 3 + m1 * x ** 3) / (6 * hk) + (y0 / hk - m0 * hk / 6) * (hk - x) + \
             (y1 / hk - m1 * hk / 6) * x
     return f
+
+
+def _point_segment(p, a, b):
+    """(distance from the point p to the segment ab in space, the nearest point of the
+    segment)."""
+    ab = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+    ap = (p[0] - a[0], p[1] - a[1], p[2] - a[2])
+    l2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]
+    t = 0.0 if l2 == 0 else max(0.0, min(1.0, (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / l2))
+    x = (a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2])
+    return math.dist(p, x), x
 
 
 def _refine(points, max_length):
@@ -392,6 +417,7 @@ class Hoop:
         F = far if far is not None else 1.0 + 1.05 * 2 * math.sin(beta)
         D = (F * F - 1.0) / (2 * (F - math.cos(beta)))
         rho = F - D
+        self.wanted = r
         self.r = max(r_foot, min(r if r is not None else FAT, 0.55 * rho))
         psi = math.atan2(math.sin(beta), math.cos(beta) - D)
         self.C = _add(M, b, D - math.cos(beta))
@@ -470,7 +496,13 @@ class Pretzel:
         self.hoops = []
         for i in range(d.g):
             a, abar = 2 * i, 2 * i + 1
-            self.hoops.append(Hoop(self.feet[a], self.feet[abar], plane.radii[a] / plane.scale))
+            # a hoop is so thin that it does not grow together with a hoop whose foot is
+            # near one of its own (the surfaces of two hoops are blended into one when
+            # they come closer to each other than about 2.5 * BLEND)
+            others = [self.feet[v] for v in self.feet if v not in (a, abar)]
+            room = min((math.dist(self.feet[v], q) for v in (a, abar) for q in others), default=None)
+            fat = FAT if room is None else min(FAT, 0.5 * (room - 2.5 * BLEND))
+            self.hoops.append(Hoop(self.feet[a], self.feet[abar], plane.radii[a] / plane.scale, r=fat))
         self._separate_hoops()
         self.alpha = [self._belt(i) for i in range(d.g)]
         # the strands twist as the ports at the two feet dictate; most of the twist is
@@ -492,8 +524,10 @@ class Pretzel:
                 plane.curves, plane.port_angle = saved
                 plane.crossings = 0
         self.strands = [self._strands(i) for i in range(d.g)]
+        self.foot_shifts = {v: self._foot_shifts(v) for v in plane.centres}
         self.arcs = {idx: self._arc(idx, pts) for idx, pts in plane.curves.items()}
         self.beta = [self._beta(r) for r in range(len(d.rels))]
+        self._smooth()
 
     # -- geometry
     def sphere(self, p):
@@ -518,7 +552,7 @@ class Pretzel:
                     break
                 h = self.hoops[i]
                 tilt = (0.55 if attempt % 2 == 0 else -0.55) * (attempt // 2 + 1)
-                self.hoops[i] = Hoop(h.P, h.Q, h.r_foot, tilt=tilt)
+                self.hoops[i] = Hoop(h.P, h.Q, h.r_foot, r=h.wanted, tilt=tilt)
 
     def _hoops_apart(self, i, j):
         hi, hj = self.hoops[i], self.hoops[j]
@@ -537,13 +571,17 @@ class Pretzel:
         return f - 0.5
 
     def gradient(self, p, h=1e-4):
+        return self._field_and_gradient(p, h)[1]
+
+    def _field_and_gradient(self, p, h=1e-4):
         f0 = self.field(p)
-        return tuple((self.field((p[0] + (k == 0) * h, p[1] + (k == 1) * h, p[2] + (k == 2) * h)) - f0) / h
-                     for k in range(3))
+        return f0, tuple((self.field((p[0] + (k == 0) * h, p[1] + (k == 1) * h, p[2] + (k == 2) * h)) - f0) / h
+                         for k in range(3))
 
     def project(self, p, lift=LIFT):
-        """Push p onto the surface (Newton steps along the gradient), then lift it a
-        little above it."""
+        """Push p onto the surface (Newton steps along the gradient), then lift it off the
+        surface: the result lies at the distance ``lift`` outside the surface as it is
+        drawn, that is, with z scaled by FLAT."""
         x, y, z = p
         for _ in range(40):
             f = self.field((x, y, z))
@@ -563,7 +601,23 @@ class Pretzel:
         g = self.gradient((x, y, z))
         if _dot(g, g) < 1e-18:
             return (x, y, z)
-        return _add((x, y, z), _unit(g), lift)
+        return self._lifted((x, y, z), g, lift)
+
+    @staticmethod
+    def _lifted(p, g, lift):
+        """The point at the distance ``lift`` outside the drawn surface over its point p,
+        where the field has the gradient g.  The field is larger inside, so its gradient
+        points inwards; in the picture z is scaled by FLAT, which turns the normal
+        (g_x, g_y, g_z) into (g_x, g_y, g_z / FLAT)."""
+        n = _unit((g[0], g[1], g[2] / FLAT))
+        return (p[0] - lift * n[0], p[1] - lift * n[1], p[2] - lift * n[2] / FLAT)
+
+    def height(self, p):
+        """How far the point p lies outside the surface as it is drawn (negative inside), to
+        first order."""
+        g = self.gradient(p)
+        slope = math.sqrt(g[0] ** 2 + g[1] ** 2 + (g[2] / FLAT) ** 2)
+        return -self.field(p) / slope if slope > 1e-12 else 0.0
 
     # -- curves
     def _belt(self, i):
@@ -602,12 +656,38 @@ class Pretzel:
                 s["twist"] = s["lift_q"] + 2 * math.pi * best[1] - s["lift_p"]
                 if not sample:
                     continue
-                pts = []
-                for k in range(SAMPLES + 1):
-                    t = k / SAMPLES
-                    phi = s["lift_p"] + s["twist"] * (1 - math.cos(math.pi * t)) / 2
-                    pts.append(self.project(h.point(h.length * t, phi)))
-                s["points"] = pts
+
+                def on_hoop(t, s=s):
+                    return h.point(h.length * t, s["lift_p"] + s["twist"] * (1 - math.cos(math.pi * t)) / 2)
+
+                def inside(t):
+                    x = on_hoop(t)
+                    return _dot(x, x) < 1.0
+
+                # The hoop is an arch, so it does not leave the body at a right angle and
+                # part of its end lies inside the body.  The strand begins where it comes
+                # out (pushed onto the surface from deep inside, its end would land
+                # somewhere else and the curve would have a spike there)
+                ends = []
+                for a, b in ((0.0, 0.5), (1.0, 0.5)):
+                    if inside(a):
+                        step = (b - a) / 64
+                        k = 0
+                        while k < 63 and inside(a + step):
+                            a += step
+                            k += 1
+                        b = a + step
+                        for _ in range(30):
+                            c = (a + b) / 2
+                            if inside(c):
+                                a = c
+                            else:
+                                b = c
+                        a = b
+                    ends.append(a)
+                samples = max(SAMPLES, int(math.ceil(h.length * abs(ends[1] - ends[0]) / (2 * SPACING))))
+                s["points"] = [self.project(on_hoop(ends[0] + (ends[1] - ends[0]) * k / samples))
+                               for k in range(samples + 1)]
         return {s["dart"]: s for s in strands}
 
     def _strand_end(self, e):
@@ -616,25 +696,84 @@ class Pretzel:
         s = self.strands[i][self.d.B(e) if barred else e]
         return s["points"][-1] if barred else s["points"][0]
 
+    def _foot_shifts(self, v):
+        """The strands end on the foot of a hoop, the arcs of the plane on the image of a
+        disk, and the two are not the same curve on the surface (the foot is the wider
+        the further the disk is from the middle of the picture, and the body and the hoop
+        are blended).  For every end of an arc at the disk v: its angle around the disk
+        and the way from the image of the end to the end of its strand, split into the
+        parts away from the foot, around it and off the body."""
+        d, plane = self.d, self.plane
+        P = self.feet[v]
+        qx, qy = plane.centres[v]
+        shifts = []
+        for e in d.vertex_darts[v]:
+            angle = plane.port_angle[e]
+            port = self.sphere((qx + plane.radii[v] * math.cos(angle), qy + plane.radii[v] * math.sin(angle)))
+            delta = _add(self._strand_end(e), self.project(port), -1.0)
+            away, around = self._foot_frame(P, port)
+            shifts.append((angle % (2 * math.pi), (_dot(delta, away), _dot(delta, around), _dot(delta, P))))
+        return sorted(shifts)
+
+    @staticmethod
+    def _foot_frame(P, q):
+        """Unit vectors at the point q of the body: away from the foot P and around it."""
+        w = _add(q, P, -_dot(q, P) / _dot(P, P))
+        away = _unit(w) if _dot(w, w) > 1e-18 else _unit(_cross(P, (0.3, 0.5, 0.8)))
+        return away, _cross(_unit(P), away)
+
+    def _to_feet(self, p, q):
+        """The point q of the surface, which belongs to the point p of the plane, moved as
+        the ends of the arcs near it have to move to meet their strands: at a disk as the
+        ends there do (between two ends, as both, in proportion to the angles), between
+        disks as at all of them (in proportion to the inverse squares of the distances),
+        less further away and not at all beyond three radii of the nearest disk.  All
+        arcs are moved in this way, also those that only pass a disk, so that they stay
+        apart, and stay off the feet.  (The result is q itself if nothing moves it;
+        otherwise it need not lie on the surface.)"""
+        plane = self.plane
+        fade, shares = 0.0, []
+        for v, shifts in self.foot_shifts.items():
+            if not shifts:
+                continue
+            qx, qy = plane.centres[v]
+            dist = max(0.0, math.hypot(p[0] - qx, p[1] - qy) - plane.radii[v])
+            fade = max(fade, 1.0 - dist / (3.0 * plane.radii[v]))
+            shares.append((v, shifts, dist))
+        if fade <= 0.0:
+            return q
+        nearest = min(dist for v, shifts, dist in shares)
+        if nearest < 1e-9:
+            shares = [(v, shifts, 1.0) for v, shifts, dist in shares if dist < 1e-9][:1]
+        else:
+            shares = [(v, shifts, (nearest / dist) ** 2) for v, shifts, dist in shares]
+        total = sum(share for v, shifts, share in shares)
+        base = self.sphere(p)
+        out = q
+        for v, shifts, share in shares:
+            qx, qy = plane.centres[v]
+            angle = math.atan2(p[1] - qy, p[0] - qx) % (2 * math.pi)
+            k = 0
+            while k < len(shifts) and shifts[k][0] <= angle:
+                k += 1
+            (a0, s0), (a1, s1) = shifts[k - 1], shifts[k % len(shifts)]
+            gap = (a1 - a0) % (2 * math.pi)
+            u = ((angle - a0) % (2 * math.pi)) / gap if gap > 1e-12 else 0.0
+            away, around = self._foot_frame(self.feet[v], base)
+            weight = fade * fade * (3 - 2 * fade) * share / total
+            for part, direction in zip(range(3), (away, around, self.feet[v])):
+                out = _add(out, direction, weight * ((1 - u) * s0[part] + u * s1[part]))
+        return out
+
     def _arc(self, idx, pts):
-        """The arc on the body, its ends bent onto the ends of the strands it continues
-        (the tubes need not meet the body exactly at the disks)."""
-        d = self.d
-        arc = d.arcs[idx]
-        out = [self.sphere(p) for p in pts]
-        for end, e in ((0, arc["exit"]), (-1, arc["entry"])):
-            v = d.vertex_of[e]
-            qx, qy = self.plane.centres[v]
-            reach = 3.0 * self.plane.radii[v]
-            target = self._strand_end(e)
-            delta = _add(target, self.project(out[end]), -1.0)
-            for k, p in enumerate(pts):
-                dist = math.hypot(p[0] - qx, p[1] - qy) - self.plane.radii[v]
-                if dist >= reach:
-                    continue
-                t = 1.0 - dist / reach
-                out[k] = _add(out[k], delta, t * t * (3 - 2 * t))
-        out = [self.project(p) for p in out]
+        """The arc on the body, moved so that it meets the strands it continues (see
+        ``_to_feet``)."""
+        arc = self.d.arcs[idx]
+        out = []
+        for p in pts:
+            q = self.project(self.sphere(p))
+            moved = self._to_feet(p, q)
+            out.append(q if moved is q else self.project(moved))
         out[0] = self._strand_end(arc["exit"])
         out[-1] = self._strand_end(arc["entry"])
         return out
@@ -654,6 +793,212 @@ class Pretzel:
             pts = s["points"] if not barred else s["points"][::-1]
             pieces.append({"kind": "strand", "generator": i, "sheet": sheet, "points": pts})
         return pieces
+
+    # -- smoothing
+    def _smooth(self):
+        """Smooth the beta-curves on the surface.  Every beta-curve is a closed chain of
+        pieces (arcs and strands).  It is given evenly spaced points, freed of its knots
+        (``_untangled``) and then moved by curve shortening: every point goes half way
+        towards the midpoint of its two neighbours and back to its height over the
+        surface, SMOOTHING times.  This rounds the corners and takes out the wiggles
+        without moving the curve far (about a fifth of the radius of the body); a curve
+        that can become shorter by so much does, like a rubber band.  The pieces keep
+        their ends as common points, so the chain stays closed.
+
+        The curves must not cross, and parallel curves must not be drawn together.  So a
+        point is only moved if that leaves it at least as far from the other curves (and
+        from the parts of its own curve further along) as it was, up to a small loss, or
+        further than three times the radius of the curves; and never by more than half
+        the room it has, so that it cannot jump over a curve.  Where curves hold each
+        other in this way, a corner can remain.  Curves that are closer to each other
+        than APART times their radius, so that they would be drawn as one, are also
+        pushed apart, as far as there is room."""
+        curves, marks = [], []
+        for pieces in self.beta:
+            points, starts = [], []
+            for piece in pieces:
+                starts.append(len(points))
+                points += piece["points"][:-1]
+            points, starts = self._even(points, starts)
+            points, starts = self._untangled([self.project(p) for p in points], starts)
+            curves.append(points)
+            marks.append(starts)
+        done = 0
+        while done < SMOOTHING:
+            rounds = min(6, SMOOTHING - done)
+            self._shorten(curves, rounds)
+            done += rounds
+            if done < SMOOTHING:
+                # even distances again: the points gather where a curve is shortened most
+                for c in range(len(curves)):
+                    curves[c], marks[c] = self._even(curves[c], marks[c])
+        for pieces, curve, starts in zip(self.beta, curves, marks):
+            curve = [self.project(p) for p in curve]
+            for k, piece in enumerate(pieces):
+                end = starts[k + 1] if k + 1 < len(starts) else len(curve)
+                piece["points"] = [curve[i % len(curve)] for i in range(starts[k], end + 1)]
+
+    @staticmethod
+    def _even(points, starts):
+        """The closed curve with its points at equal distances along it, about SPACING
+        apart (closer on a short curve, which gets 24 points at least).  ``starts`` are
+        the indices of the points at which the pieces of the curve begin, the first of
+        them 0; the pieces of the new curve begin at the points nearest to these, and
+        every piece keeps a segment at least.  Returns the new points and indices."""
+        n = len(points)
+        along = [0.0]
+        for i in range(n):
+            along.append(along[-1] + math.dist(points[i], points[(i + 1) % n]))
+        total = along[-1]
+        m = max(int(math.ceil(total / SPACING)), 24, 2 * len(starts))
+        out, k = [], 0
+        for i in range(m):
+            target = total * i / m
+            while k < n - 1 and along[k + 1] < target:
+                k += 1
+            step = along[k + 1] - along[k]
+            t = (target - along[k]) / step if step > 0 else 0.0
+            out.append(_add(_scale(points[k], 1 - t), points[(k + 1) % n], t))
+        new = [int(round(along[s] / total * m)) if total > 0 else 0 for s in starts]
+        for k in range(1, len(new)):
+            new[k] = max(new[k], new[k - 1] + 1)
+        new[-1] = min(new[-1], m - 1)
+        for k in range(len(new) - 2, -1, -1):
+            new[k] = min(new[k], new[k + 1] - 1)
+        return out, new
+
+    @staticmethod
+    def _untangled(points, starts):
+        """The closed curve without its spikes and knots: where it comes back to a point
+        it has just left (as close as 0.6 * SPACING) after a short way that stays near
+        that point (within KNOT), the way round is taken out.  Where the feet of two
+        hoops lie close together the hoops grow together above them, and the pieces of a
+        curve that meet there are pushed onto the surface every which way; smoothing
+        cannot undo such a knot, because the curve would have to pass through itself.
+        (A way round a hoop is wider than KNOT and stays.)  Returns points and starts
+        as ``_even`` does."""
+        points, starts = list(points), list(starts)
+        while True:
+            n = len(points)
+            best = None
+            for i in range(n):
+                for gap in range(1, n // 3):
+                    dist = math.dist(points[i], points[(i + gap) % n])
+                    if dist > KNOT:
+                        break
+                    if gap >= 2 and dist < 0.6 * SPACING and (best is None or gap > best[0]):
+                        best = (gap, i)
+            if best is None or n - best[0] < max(8, 2 * len(starts)):
+                return points, starts
+            gap, i = best
+            gone = {(i + k) % n for k in range(1, gap + 1)}
+            keep = [k for k in range(n) if k not in gone]
+            # a piece that began on the way round now begins where the way round began
+            where = {k: pos for pos, k in enumerate(keep)}
+            new = []
+            for s in starts:
+                while s in gone:
+                    s = (s - 1) % n
+                new.append(where[s])
+            # the curve begins at the beginning of its first piece again
+            shift = new[0]
+            points = [points[k] for k in keep[shift:] + keep[:shift]]
+            m = len(points)
+            new = [(s - shift) % m for s in new]
+            for k in range(1, len(new)):
+                if new[k] < new[k - 1]:
+                    new[k] = m                    # once round: this piece begins at the end
+                new[k] = max(new[k], new[k - 1] + 1)
+            new[-1] = min(new[-1], m - 1)
+            for k in range(len(new) - 2, -1, -1):
+                new[k] = min(new[k], new[k + 1] - 1)
+            starts = new
+
+    def _shorten(self, curves, rounds):
+        """Some rounds of curve shortening of the closed curves (lists of points, changed in
+        place), on the surface and without letting them come closer to each other; see
+        ``_smooth``.  ``rounds`` is small: the list of the points near each point is made
+        once, and no point moves further than ``margin`` in all."""
+        reach = 3 * TUBE
+        margin = 0.048
+        cell = reach + margin
+        grid = {}
+        for c, points in enumerate(curves):
+            for i, p in enumerate(points):
+                grid.setdefault(tuple(int(math.floor(x / cell)) for x in p), []).append((c, i))
+        near, room = {}, {}
+        for c, points in enumerate(curves):
+            n = len(points)
+            # This close along its own curve, a point is no obstacle: the end of a narrow
+            # tongue has to come near the sides of the tongue when it is drawn back.  (A
+            # way round a hoop is longer than this, so two turns around a hoop do hold
+            # each other.)
+            length = sum(math.dist(p, q) for p, q in zip(points, points[1:] + points[:1]))
+            own = int(math.ceil(OWN * n / length)) if length > 0 else n
+            for i, p in enumerate(points):
+                kx, ky, kz = (int(math.floor(x / cell)) for x in p)
+                others = [(c2, j) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)
+                          for c2, j in grid.get((kx + dx, ky + dy, kz + dz), ())
+                          if (c2 != c or min((i - j) % n, (j - i) % n) > own) and math.dist(p, curves[c2][j]) < cell]
+                if others:
+                    near[c, i] = others
+                    room[c, i] = 0.97 * min(self._clearance(curves, c, i, p, others)[0], reach)
+        furthest = margin / rounds
+        upwards = {}
+        for done in range(1, rounds + 1):
+            for c, points in enumerate(curves):
+                n = len(points)
+                for i in range(n):
+                    a, p, b = points[i - 1], points[i], points[(i + 1) % n]
+                    q = tuple(0.5 * p[k] + 0.25 * (a[k] + b[k]) for k in range(3))
+                    others = near.get((c, i))
+                    if others:
+                        before, x = self._clearance(curves, c, i, p, others)
+                        if 1e-9 < before < APART * TUBE:
+                            q = _add(q, _add(p, x, -1.0), 0.3 * (APART * TUBE - before) / math.dist(p, x))
+                    limit = min(furthest, 0.5 * room[c, i]) if others else furthest
+                    step = math.dist(p, q)
+                    if step > limit:
+                        q = _add(_scale(p, 1 - limit / step), q, limit / step)
+                    # Back to the height LIFT over the surface, in every round: a curve
+                    # that is left to itself for a few rounds comes off the surface where
+                    # it goes round a narrow part, and is then shortened through the air.
+                    # The direction and the slope of the field are found anew in the first
+                    # and in the last round only (the points hardly move in between)
+                    if done == 1 or done == rounds:
+                        f, g = self._field_and_gradient(q)
+                        slope = math.sqrt(g[0] ** 2 + g[1] ** 2 + (g[2] / FLAT) ** 2)
+                        if slope > 1e-9:
+                            upwards[c, i] = ((-g[0] / slope, -g[1] / slope, -g[2] / (FLAT * FLAT * slope)), slope)
+                        else:
+                            upwards.pop((c, i), None)
+                    else:
+                        f = self.field(q)
+                    if (c, i) in upwards:
+                        # (never far: where two hoops have grown together the field is
+                        # nearly flat, and its slope says nothing)
+                        up, slope = upwards[c, i]
+                        q = _add(q, up, max(-furthest, min(furthest, LIFT + f / slope)))
+                    if others and self._clearance(curves, c, i, q, others)[0] < min(room[c, i], before):
+                        continue
+                    points[i] = q
+
+    @staticmethod
+    def _clearance(curves, c, i, q, others):
+        """How close the point i of the curve c, when put at q, and the two segments at it
+        are to the given points of the curves and to the segments that start there; and
+        the point of those segments that is nearest to q."""
+        points = curves[c]
+        a, b = points[i - 1], points[(i + 1) % len(points)]
+        best, nearest, where = float("inf"), float("inf"), None
+        for c2, j in others:
+            other = curves[c2]
+            p = other[j]
+            dist, x = _point_segment(q, p, other[(j + 1) % len(other)])
+            if dist < nearest:
+                nearest, where = dist, x
+            best = min(best, dist, _point_segment(p, a, q)[0], _point_segment(p, q, b)[0])
+        return best, where
 
     def mesh(self, h=0.15):
         """A triangle mesh of the surface (marching tetrahedra on a grid of spacing h), as
@@ -686,14 +1031,34 @@ class Pretzel:
             hoops.append({"r": h.r, "r_foot": h.r_foot, "neck": h.neck, "length": h.length, "c": h.C,
                           "e1": h.e1, "e2": h.e2, "m": h.m, "rho": h.rho, "psi": h.psi})
         palette = surface.SurfaceDrawing.PALETTE
+        def short(points):
+            return [[round(x, 4) for x in p] for p in points]
+
         betas = []
         for r, pieces in enumerate(self.beta):
             betas.append({"colour": palette[r % len(palette)], "label": "β<sub>%d</sub>" % (r + 1),
-                          "pieces": pieces, "label_arc": label_arcs.get(r)})
+                          "pieces": [dict(piece, points=short(piece["points"])) for piece in pieces],
+                          "label_at": self._label_point(r, label_arcs.get(r))})
         alphas = [{"colour": ALPHA, "label": "α<sub>%s</sub>" % a["generator"],
-                   "points": a["points"], "label_at": a["label_at"]} for a in self.alpha]
+                   "points": short(a["points"]), "label_at": a["label_at"]} for a in self.alpha]
         return {"flat": FLAT, "blend": BLEND, "tube": TUBE, "hoops": hoops, "alpha": alphas, "beta": betas,
                 "bounds": self.bounds()}
+
+    def _label_point(self, r, idx):
+        """Where the label of the curve of relator r goes: the point of its arc idx (of its
+        longest piece if there is no such arc) that is furthest from all the other
+        pieces of curves, so that it is clear which curve the label belongs to."""
+        pieces = self.beta[r]
+        mine = max((piece for piece in pieces if piece.get("index") == idx and idx is not None),
+                   key=lambda piece: len(piece["points"]), default=None)
+        if mine is None:
+            mine = max(pieces, key=lambda piece: len(piece["points"]))
+        others = [p for curve in self.beta for piece in curve if piece is not mine for p in piece["points"][1:-1:2]]
+        others += [p for a in self.alpha for p in a["points"][::2]]
+        points = mine["points"]
+        inner = points[len(points) // 5: len(points) - len(points) // 5] or points
+        best = max(inner, key=lambda p: min((math.dist(p, q) for q in others), default=0.0))
+        return [round(x, 4) for x in best]
 
     def to_html_fragment(self, element_id="pretzel", fallback=""):
         """The viewer: a <div> with the WebGL canvas and a module script that renders the
@@ -860,13 +1225,12 @@ mc.update();
 mc.scale.set(hx, hy, hz * flat);
 scene.add(mc);
 
-// ---- curves
+// ---- curves: every curve is one closed tube
+function vec(p) { return new THREE.Vector3(p[0], p[1], p[2] * flat); }
 function tube(points, colour, radius) {
-  const pts = points.map(p => new THREE.Vector3(p[0], p[1], p[2] * flat));
-  const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
-  const geometry = new THREE.TubeGeometry(curve, Math.max(8, pts.length * 2), radius, 8, false);
+  const curve = new THREE.CatmullRomCurve3(points.map(vec), true, 'centripetal');
+  const geometry = new THREE.TubeGeometry(curve, points.length * 3, radius, 10, true);
   scene.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: colour, roughness: 0.5 })));
-  return curve;
 }
 function label(text, p, colour) {
   const div = document.createElement('div');
@@ -876,11 +1240,13 @@ function label(text, p, colour) {
   obj.position.set(p[0], p[1], p[2] * flat);
   scene.add(obj);
 }
-function cone(curve, t, colour) {
-  const p = curve.getPointAt(t), d = curve.getTangentAt(t);
+function cone(points, colour) {
+  // an arrow head in the middle of the piece, pointing along it
+  const k = Math.floor(points.length / 2);
+  const d = vec(points[Math.min(k + 1, points.length - 1)]).sub(vec(points[Math.max(k - 1, 0)]));
   const mesh = new THREE.Mesh(new THREE.ConeGeometry(2.4 * data.tube, 6 * data.tube, 10),
                               new THREE.MeshStandardMaterial({ color: colour }));
-  mesh.position.copy(p);
+  mesh.position.copy(vec(points[k]));
   mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
   scene.add(mesh);
 }
@@ -890,21 +1256,20 @@ function dot(p, colour) {
   scene.add(mesh);
 }
 for (const a of data.alpha) {
-  tube(a.points, a.colour, data.tube * 0.9);
+  tube(a.points.slice(0, -1), a.colour, data.tube * 0.9);        // the last point repeats the first
   label(a.label, a.label_at, a.colour);
 }
 for (const b of data.beta) {
+  // the pieces (arcs on the body, strands over the handles) follow each other, and the last
+  // point of a piece is the first point of the next one
+  tube(b.pieces.flatMap(piece => piece.points.slice(0, -1)), b.colour, data.tube);
   for (const piece of b.pieces) {
-    const curve = tube(piece.points, b.colour, data.tube);
     if (piece.kind === 'arc') {
-      cone(curve, 0.5, b.colour);
+      cone(piece.points, b.colour);
       if (piece.closing) dot(piece.points[Math.floor(piece.points.length * 0.75)], b.colour);
-      if (piece.index === b.label_arc) {
-        const p = piece.points[Math.floor(piece.points.length / 2)];
-        label(b.label, [p[0] * 1.12, p[1] * 1.12, p[2] + 0.12], b.colour);
-      }
     }
   }
+  label(b.label, [b.label_at[0] * 1.12, b.label_at[1] * 1.12, b.label_at[2] + 0.12], b.colour);
 }
 
 function animate() {
