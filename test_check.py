@@ -3,6 +3,7 @@
 Run with ``uv run python -m unittest`` (about half a minute: the diagrams are laid out
 with a force-directed relaxation).
 """
+import importlib.util
 import math
 import os
 import subprocess
@@ -19,6 +20,7 @@ import surface
 from permutation import Permutation
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+PYVISTA = importlib.util.find_spec("pyvista") is not None      # only with `uv run --group show ...`
 
 
 def run_cli(*args, cwd=None):
@@ -101,6 +103,30 @@ class CliTests(unittest.TestCase):
             ET.parse(os.path.join(tmp, "d.svg"))       # well-formed XML
             with open(os.path.join(tmp, "d.tex")) as fh:
                 self.assertIn("\\begin{tikzpicture}", fh.read())
+
+    @unittest.skipIf(PYVISTA, "PyVista is installed")
+    def test_window_needs_pyvista(self):
+        # said at once, before the search for a spine, with the way to get it
+        for option in (["--show"], ["--png", "d.png"]):
+            result = run_cli("BBa", "Ab", *option)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("needs PyVista", result.stderr)
+            self.assertIn("uv run --group show", result.stderr)
+            self.assertNotIn("spine", result.stdout)
+
+    @unittest.skipUnless(PYVISTA, "needs PyVista: uv run --group show python -m unittest")
+    def test_writes_the_picture_in_space(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = run_cli("BBa", "Ab", "--png", "d.png", cwd=tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Wrote d.png", result.stdout)
+            with open(os.path.join(tmp, "d.png"), "rb") as fh:
+                self.assertEqual(fh.read(8), b"\x89PNG\r\n\x1a\n")
+            # genus 4: there is no picture in space, which is said and is not an error
+            result = run_cli("d", "bA", "C", "dc", "--png", "e.png", cwd=tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("No picture in space", result.stdout)
+            self.assertFalse(os.path.exists(os.path.join(tmp, "e.png")))
 
     def test_no_diagram_without_spine(self):
         # not a spine: there is no Heegaard diagram, and nothing is drawn (L = 1 and L = 3)
@@ -331,6 +357,14 @@ class DiagramTests(unittest.TestCase):
         for G in neuwirthcheck.all_F(A, C):
             with self.assertRaises(ValueError):
                 heegaard.HeegaardDiagram(gens, rels, identity, A, B, C, F=G)
+
+    def test_shows_itself_in_a_notebook(self):
+        d = self._diagram(["BBa", "Ab"])
+        for drawing in (d, surface.SurfaceDrawing(d)):
+            svg = drawing._repr_svg_()
+            self.assertTrue(svg.startswith("<svg"))               # no XML declaration: it goes into a page
+            self.assertTrue(ET.fromstring(svg).tag.endswith("svg"))
+            self.assertEqual(svg, drawing.to_svg(standalone=False))
 
     def test_not_a_spine_gives_none(self):
         gens, rels = check.parse_presentation(["aaBBB", "ABAbab"])
@@ -572,6 +606,83 @@ class PretzelTests(unittest.TestCase):
         for k in range(1, 40):
             p = a.centre(a.length * k / 40)
             self.assertGreater(b.distance(p)[0], a.r + b.r + 2 * pretzel.BLEND)
+
+    def test_arrows_show_the_direction_of_the_relators(self):
+        for rels in (["BBa", "Ab"], ["aab", "bbA"], ["c", "bb", "abb"], ["ab", "ab"]):
+            with self.subTest(rels=rels):
+                gens, rels = check.parse_presentation(rels)
+                d = heegaard.diagram_for_presentation(gens, rels, relax_iterations=120)
+                picture = pretzel.Pretzel(d)
+
+                def drawn(p):
+                    return (p[0], p[1], p[2] * pretzel.FLAT)
+
+                arrows = picture.arrows()
+                for r, pieces in enumerate(picture.beta):
+                    # The curve of a relator runs as the relator is read.  Its pieces are an
+                    # arc and a strand for every letter; the strand of the letter a runs
+                    # along the hoop of a from the foot at the disk a to the one at the
+                    # disk a-bar, and the strand of the letter A the other way
+                    strands = [piece for piece in pieces if piece["kind"] == "strand"]
+                    self.assertEqual(len(strands), len(rels[r]))
+                    for j, piece in enumerate(strands):
+                        letter = rels[r][(j + 1) % len(rels[r])]      # the first arc leaves the first letter
+                        i = piece["generator"]
+                        self.assertIn(letter, gens[i])
+                        hoop = picture.hoops[i]
+                        first, last = (hoop.distance(p)[1] for p in (piece["points"][1], piece["points"][-2]))
+                        self.assertEqual(first < last, letter == gens[i][0])
+                    # the arrow heads lie on the curve and point the way its points go
+                    mine = [(point, direction) for rel, point, direction in arrows if rel == r]
+                    self.assertGreaterEqual(len(mine), 1)
+                    curve = [drawn(p) for piece in pieces for p in piece["points"][:-1]]
+                    for point, direction in mine:
+                        self.assertAlmostEqual(math.hypot(*direction), 1.0)
+                        k = min(range(len(curve)), key=lambda k: math.dist(curve[k], point))
+                        self.assertLess(math.dist(curve[k], point), 1e-9)
+                        along = pretzel._add(curve[(k + 1) % len(curve)], curve[k - 1], -1.0)
+                        self.assertGreater(pretzel._dot(direction, pretzel._unit(along)), 0.99)
+                    # one on every piece that is long enough for it, also on the strands
+                    for piece in pieces:
+                        points = [drawn(p) for p in piece["points"]]
+                        length = sum(math.dist(p, q) for p, q in zip(points, points[1:]))
+                        on_it = sum(1 for point, direction in mine if point in points[1:-1])
+                        if length >= 3 * pretzel.ARROW:
+                            self.assertEqual(on_it, 1)
+                # the web page draws the same arrow heads
+                self.assertEqual(len(picture.scene()["arrows"]), len(arrows))
+
+    def test_window_of_its_own(self):
+        gens, rels = check.parse_presentation(["BBa", "Ab"])
+        d = heegaard.diagram_for_presentation(gens, rels, relax_iterations=120)
+        picture = d.pretzel()
+        self.assertEqual([(letter, subscript) for letter, subscript, point, colour in picture.labels()],
+                         [("alpha", "a"), ("alpha", "b"), ("beta", "1"), ("beta", "2")])
+        self.assertEqual([r for r, point in picture.basepoints()], [0, 1])
+        # genus 4 has no picture in space, so there is nothing to show (PyVista or not)
+        gens, rels = check.parse_presentation(["d", "bA", "C", "dc"])
+        with self.assertRaises(ValueError):
+            heegaard.diagram_for_presentation(gens, rels, relax_iterations=120).show()
+        if not PYVISTA:
+            with self.assertRaises(ImportError) as caught:
+                d.show()
+            self.assertIn("uv run --group show", str(caught.exception))
+            return
+        # with PyVista: the surface, two alpha- and two beta-curves, the arrow heads, the
+        # basepoints, the labels and the relators in the corner are in the plotter (with
+        # the labels as formulas or as plain text), and a picture can be written
+        for formulas in (True, False):
+            plotter = picture.plotter(off_screen=True, window_size=(400, 300), mesh=0.15, formulas=formulas)
+            names = set(plotter.actors)
+            self.assertLessEqual({"surface", "alpha a", "alpha b", "beta 1", "beta 2", "basepoint 1", "basepoint 2",
+                                  "relator 1", "relator 2"}, names)
+            self.assertEqual(len([name for name in names if name.startswith("arrow ")]), len(picture.arrows()))
+            self.assertEqual(len([name for name in names if name.startswith("label ")]), 4)
+            self.assertIn("b^{-2}a" if formulas else "b^-2 a", plotter.actors["relator 1"].GetInput())
+            plotter.close()
+        with tempfile.TemporaryDirectory() as tmp:
+            d.show(screenshot=os.path.join(tmp, "d.png"), window_size=(400, 300), mesh=0.15)
+            self.assertGreater(os.path.getsize(os.path.join(tmp, "d.png")), 1000)
 
     def test_page(self):
         gens, rels = check.parse_presentation(["BBa", "Ab"])
