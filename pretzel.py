@@ -455,9 +455,9 @@ class Pretzel:
 
     def __init__(self, diagram, layout=None):
         d = self.d = diagram
-        if d.L != 1 or d.g > 3:
-            raise ValueError("the three-dimensional picture needs L = 1 and genus at most 3")
-        layout = layout or d.layouts[0]
+        if d.g > 3:
+            raise ValueError("the three-dimensional picture needs genus at most 3")
+        layout = layout or d.layout
         plane = RimLayout(d, layout)
         if not plane.flat or plane.crossings:
             plane = PlaneLayout(d, layout)

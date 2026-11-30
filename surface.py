@@ -14,9 +14,10 @@ a_i-bar are the two ends of the tube, so the strand is determined by the diagram
 twists around the tube as much as the positions of its two ends require.  Parts of the
 surface hidden behind a tube are drawn dashed.
 
-When Neuwirth's group <A, C> has L > 1 orbits, the ball is really L balls joined by
-tubes in the regions that the algorithm chose (the starred regions of the planar
-diagram); those tubes carry no belt circle and no beta-curve.
+This is the same picture whatever the number L of orbits of Neuwirth's group <A, C>:
+the planar diagram is one diagram on one sphere, with its L connected components
+placed as the permutation F prescribes (see heegaard.py), and the handlebody is one
+ball with g handles.
 """
 
 import html
@@ -174,44 +175,25 @@ class SurfaceDrawing:
 
     def _build(self):
         d = self.d
-        self.balls = []          # (centre, radius)
+        layout = d.layout
         self.feet = {}           # vertex -> centre
-        self.dart_angle = {}     # dart -> angle on the page
         self.arcs = {}           # arc index -> smoothed polyline on the ball
-        self.face_points = {}    # face index -> a point inside it (inner faces)
-        self.outer_faces = {}    # component -> its outer face
-        offset = 0.0
-        self.gap = 1.1
-        self.r = None
-        layouts = []
-        for ci, layout in enumerate(d.layouts):
-            theta = self._best_rotation(layout)
-            centres = {v: _rotate(p, theta) for v, p in layout["centres"].items()}
-            edges = {idx: [_rotate(p, theta) for p in pts] for idx, pts in layout["edges"].items()}
-            face_points = {fi: _rotate(p, theta) for fi, p in layout["face_points"].items()}
-            angles = {e: a + theta for e, a in layout["dart_angle"].items()}
-            pts = [p for pl in edges.values() for p in pl] + list(centres.values())
-            cx = sum(p[0] for p in pts) / len(pts)
-            cy = sum(p[1] for p in pts) / len(pts)
-            radius = max(math.hypot(p[0] - cx, p[1] - cy) for p in pts) + 2.4 * layout["rho"]
-            layouts.append((centres, edges, face_points, angles, (cx, cy), radius, layout))
-        total = 0.0
-        for k, (centres, edges, face_points, angles, (cx, cy), radius, layout) in enumerate(layouts):
-            shift = (offset + radius - cx, -cy)
-            self.balls.append(((offset + radius, 0.0), radius))
-            for v, p in centres.items():
-                self.feet[v] = (p[0] + shift[0], p[1] + shift[1])
-            for fi, p in face_points.items():
-                self.face_points[fi] = (p[0] + shift[0], p[1] + shift[1])
-            self.outer_faces[k] = layout["outer"]
-            self.dart_angle.update(angles)
-            r = 0.7 * min(layout["radii"].values())
-            self.r = r if self.r is None else min(self.r, r)
-            for idx, pl in edges.items():
-                self.arcs[idx] = [(p[0] + shift[0], p[1] + shift[1]) for p in pl]
-            offset += 2 * radius + self.gap
-            total = offset - self.gap
-        self.width = total
+        theta = self._best_rotation(layout)
+        centres = {v: _rotate(p, theta) for v, p in layout["centres"].items()}
+        edges = {idx: [_rotate(p, theta) for p in pts] for idx, pts in layout["edges"].items()}
+        self.dart_angle = {e: a + theta for e, a in layout["dart_angle"].items()}   # dart -> angle on the page
+        pts = [p for pl in edges.values() for p in pl] + list(centres.values())
+        cx = sum(p[0] for p in pts) / len(pts)
+        cy = sum(p[1] for p in pts) / len(pts)
+        radius = max(math.hypot(p[0] - cx, p[1] - cy) for p in pts) + 2.4 * layout["rho"]
+        shift = (radius - cx, -cy)
+        self.ball = ((radius, 0.0), radius)          # (centre, radius)
+        for v, p in centres.items():
+            self.feet[v] = (p[0] + shift[0], p[1] + shift[1])
+        self.r = 0.7 * min(layout["radii"].values())
+        for idx, pl in edges.items():
+            self.arcs[idx] = [(p[0] + shift[0], p[1] + shift[1]) for p in pl]
+        self.width = 2 * radius
         # arcs trimmed at the (uniform) foot radius and smoothed
         trimmed = {}
         for idx, pl in self.arcs.items():
@@ -229,19 +211,6 @@ class SurfaceDrawing:
         self.handles = []
         for i in range(d.g):
             self.handles.append(self._handle(i))
-        # tubes joining the balls (L > 1): ball ci to ball ci + 1, attached in the
-        # regions that the algorithm's permutation F chose
-        self.joins = []
-        self.join_feet = []
-        if d.L > 1:
-            region = {}
-            for fi in d.tube_faces:
-                region[d.component_of[d.faces[fi][0]]] = fi
-            for ci in range(d.L - 1):
-                P = self._join_foot(ci, region[ci], +1)
-                Q = self._join_foot(ci + 1, region[ci + 1], -1)
-                self.join_feet += [P, Q]
-                self.joins.append(Tube(P, Q, self.r, 3.0 * self.r))
 
     def _best_rotation(self, layout):
         """Rotate a component so that its handles are as horizontal as possible (a tube
@@ -265,15 +234,6 @@ class SurfaceDrawing:
             if worst > best[0]:
                 best = (worst, theta)
         return best[1]
-
-    def _join_foot(self, ci, face, side):
-        """Where a joining tube attaches on ball ci, in the region ``face``; ``side`` is
-        +1 for the tube to the next ball (on the right) and -1 for the previous one."""
-        centre, radius = self.balls[ci]
-        if face != self.outer_faces[ci]:
-            return self.face_points[face]
-        # the outer face is the rest of the ball: attach near the rim, facing the neighbour
-        return (centre[0] + side * 0.8 * radius, centre[1] - 0.45 * radius)
 
     def _handle(self, i):
         d = self.d
@@ -327,15 +287,11 @@ class SurfaceDrawing:
 
     def bounds(self):
         xs, ys = [], []
-        for centre, radius in self.balls:
-            xs += [centre[0] - radius, centre[0] + radius]
-            ys += [centre[1] - radius, centre[1] + radius]
+        centre, radius = self.ball
+        xs += [centre[0] - radius, centre[0] + radius]
+        ys += [centre[1] - radius, centre[1] + radius]
         for h in self.handles:
             for p in h["tube"].outline():
-                xs.append(p[0])
-                ys.append(p[1])
-        for t in self.joins:
-            for p in t.outline():
                 xs.append(p[0])
                 ys.append(p[1])
         return min(xs), max(xs), min(ys), max(ys)
@@ -370,18 +326,16 @@ class SurfaceDrawing:
         clips = []
         for k, h in enumerate(self.handles):
             clips.append((k, h["tube"]))
-        for k, t in enumerate(self.joins):
-            clips.append(("j%d" % k, t))
         for key, tube in clips:
             out.append('<clipPath id="band%s"><path d="%s"/></clipPath>' % (key, path(tube.outline(), True)))
         out.append('</defs>')
         out.append('<rect width="100%" height="100%" fill="white"/>')
-        # balls
-        for centre, radius in self.balls:
-            cx, cy = P(centre)
-            out.append('<circle cx="%.2f" cy="%.2f" r="%.2f" fill="url(#ball)" stroke="#333" stroke-width="1.5"/>'
-                       % (cx, cy, radius * scale))
-        # arcs of the beta-curves on the balls
+        # the ball
+        centre, radius = self.ball
+        cx, cy = P(centre)
+        out.append('<circle cx="%.2f" cy="%.2f" r="%.2f" fill="url(#ball)" stroke="#333" stroke-width="1.5"/>'
+                   % (cx, cy, radius * scale))
+        # arcs of the beta-curves on the ball
         label_arcs = self.label_arcs()
         arc_paths = {}
         for idx, pts in self.arcs.items():
@@ -406,14 +360,6 @@ class SurfaceDrawing:
             cx, cy = P(c)
             out.append('<circle cx="%.2f" cy="%.2f" r="%.2f" fill="#f0f0f0" stroke="#333" stroke-width="1.3"/>'
                        % (cx, cy, self.r * scale))
-        if self.join_feet:
-            for c in self.join_feet:
-                cx, cy = P(c)
-                out.append('<circle cx="%.2f" cy="%.2f" r="%.2f" fill="#f0f0f0" stroke="#333" stroke-width="1.3"/>'
-                           % (cx, cy, self.r * scale))
-        # tubes joining balls
-        for k, tube in enumerate(self.joins):
-            out += self._svg_tube(tube, "j%d" % k, arc_paths, P, path, scale, strands=None, label=None)
         # handles, the lower ones first so that a taller arch hides what it passes over
         order = sorted(range(len(self.handles)), key=lambda k: self.handles[k]["tube"].h)
         for k in order:
@@ -510,10 +456,10 @@ class SurfaceDrawing:
             "    mid arrow/.style={postaction={decorate, decoration={markings,",
             "        mark=at position #1 with {\\arrow{Stealth}}}}}]",
         ]
-        for centre, radius in self.balls:
-            cx, cy = P(centre)
-            out.append("  \\shade[inner color=white, outer color=black!18] (%.3f,%.3f) circle (%.3f);" % (cx, cy, radius * scale))
-            out.append("  \\draw (%.3f,%.3f) circle (%.3f);" % (cx, cy, radius * scale))
+        centre, radius = self.ball
+        cx, cy = P(centre)
+        out.append("  \\shade[inner color=white, outer color=black!18] (%.3f,%.3f) circle (%.3f);" % (cx, cy, radius * scale))
+        out.append("  \\draw (%.3f,%.3f) circle (%.3f);" % (cx, cy, radius * scale))
         label_arcs = self.label_arcs()
         for idx, pts in self.arcs.items():
             colour = colours[d.arcs[idx]["rel"] % len(colours)]
@@ -527,11 +473,10 @@ class SurfaceDrawing:
                 lx, ly = P((lx, ly))
                 lx, ly = lx + 0.35 * ty, ly - 0.35 * tx
                 out.append("  \\node[%s] at (%.3f,%.3f) {$\\beta_{%d}$};" % (colour, lx, ly, d.arcs[idx]["rel"] + 1))
-        feet = list(self.feet.values()) + list(self.join_feet)
+        feet = list(self.feet.values())
         for c in feet:
             out.append("  \\draw[fill=black!5] (%.3f,%.3f) circle (%.3f);" % (P(c) + (self.r * scale,)))
-        tubes = [(t, None, None) for t in self.joins]
-        tubes += sorted([(h["tube"], h["strands"], h["generator"]) for h in self.handles], key=lambda t: t[0].h)
+        tubes = sorted([(h["tube"], h["strands"], h["generator"]) for h in self.handles], key=lambda t: t[0].h)
         for tube, strands, label in tubes:
             outline = tube.outline()
             out.append("  \\fill[black!8] plot coordinates {%s} -- cycle;" % coords(outline))
