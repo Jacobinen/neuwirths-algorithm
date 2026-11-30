@@ -16,8 +16,10 @@ unchanged apart from its imports:
     size of the largest generator, (b) Sage's canonicalisation of the generator
     list (duplicates removed, generators sorted lexicographically by one-line
     notation) and (c) the order in which GAP's ``OrbitsPerms`` lists orbits and
-    the points inside each orbit.  (c) matters: ``construct_F`` in the algorithm
-    takes the *last* point of each orbit.
+    the points inside each orbit.  The algorithm uses the orbits as sets and their
+    order (by smallest point), which numbers the components of the link graph; it
+    no longer depends on the order of the points inside an orbit (the single F of
+    earlier versions was built from the *last* point of each orbit).
 """
 
 class Permutation:
@@ -245,10 +247,9 @@ class PermutationGroup:
         that has a fixed point in ``{1, ..., n}``, GAP walks the orbits with a
         polycyclic generating sequence instead of the generator, so the order
         of the points inside an orbit can differ from the one returned here.
-        The orbits themselves (and hence their number) are the same.  Neuwirth's
-        algorithm only reads the point order in ``construct_F``, whose generators
-        always include a fixed-point-free involution, so this case never arises
-        there.
+        The orbits themselves (and hence their number) are the same, and
+        Neuwirth's algorithm does not read the order of the points inside an
+        orbit.
         """
         n = self._degree
         images = [tuple(g) for g in self._gens]

@@ -13,8 +13,10 @@ import xml.etree.ElementTree as ET
 
 import check
 import heegaard
+import neuwirthcheck
 import pretzel
 import surface
+from permutation import Permutation
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -68,6 +70,22 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("NOT the spine", result.stdout)
 
+    def test_several_components(self):
+        # L = 2: the witness includes the permutation F that places the two components
+        result = run_cli("AB", "AB")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("L = |<A, C>| = 2", result.stdout)
+        self.assertIn("F = (1,4)", result.stdout)
+        self.assertIn("|<AC, BC>| = 2 and |<AC, BC, F>| = 1", result.stdout)
+        result = run_cli("AB", "AB", "--exhaustive")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("2 of the 4 placements", result.stdout)
+        # (ii) holds but no F satisfies (i), with either way of deciding it
+        for extra in ([], ["--exhaustive"]):
+            result = run_cli("a", "ccB", "A", "-q", *extra)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("NOT the spine", result.stdout)
+
     def test_bad_input(self):
         result = run_cli("BBa")
         self.assertEqual(result.returncode, 2)
@@ -101,6 +119,11 @@ class DiagramTests(unittest.TestCase):
         (["B", "A"], 2, 2),
         (["BBa", "AbAbb"], 1, 6),
         (["a", "b", "c"], 3, 3),
+        (["AB", "AB"], 2, 4),
+        (["A", "BAb"], 2, 4),
+        (["ab", "c", "c"], 3, 4),
+        (["d", "bA", "C", "dc"], 3, 4),
+        (["aA", "bB"], 4, 8),
     ]
 
     def _diagram(self, rels):
@@ -127,8 +150,83 @@ class DiagramTests(unittest.TestCase):
                 for layout in d.layouts:
                     for r in layout["radii"].values():
                         self.assertGreater(r, 0.03)
-                if L > 1:
-                    self.assertEqual(len(d.tube_faces), L)
+                # the placement of the components: L - 1 joins, every region has at most one
+                # face of each component
+                self.assertEqual(sum(len(region) - 1 for region in d.regions), L - 1)
+                self.assertEqual(len(d.tube_faces), L - 1 + len(d.regions))
+                for region in d.regions:
+                    comps = [d.component_of[d.faces[fi][0]] for fi in region]
+                    self.assertEqual(len(set(comps)), len(comps))
+                # F is the permutation of Neuwirth's algorithm: <AC, BC, F> is transitive
+                AC, BC = d.A.right_action_product(d.C), d.B.right_action_product(d.C)
+                self.assertEqual(neuwirthcheck.count_orbits_3(AC, BC, d.F), 1)
+
+    @staticmethod
+    def _winding_number(point, polygon):
+        total = 0.0
+        for p, q in zip(polygon, polygon[1:] + polygon[:1]):
+            turn = math.atan2(q[1] - point[1], q[0] - point[0]) - math.atan2(p[1] - point[1], p[0] - point[0])
+            total += (turn + math.pi) % (2 * math.pi) - math.pi
+        return round(total / (2 * math.pi))
+
+    def test_markers_of_the_joined_regions(self):
+        for rels, L, regions in self.CASES:
+            if L == 1:
+                continue
+            with self.subTest(rels=rels):
+                d = self._diagram(rels)
+                marked = 0
+                for layout in d.layouts:
+                    # The boundary walk of a face keeps the face on its right.  So a point of a
+                    # bounded face has winding number -1 around the boundary of its own face
+                    # and +1 around the boundary of the unbounded face, which runs once
+                    # around the whole component: this is how the outer face of the panel
+                    # and the stars are checked.
+                    outer = d._face_boundary(layout["outer"], layout["edges"])
+                    for fi in layout["faces"][1:]:
+                        boundary = d._face_boundary(fi, layout["edges"])
+                        if fi in d.tube_faces:
+                            marked += 1
+                            point = layout["face_points"][fi]           # where the star is drawn
+                        else:
+                            point = d._point_in_face(fi, layout["edges"], layout["centres"], layout["radii"])
+                        self.assertEqual(self._winding_number(point, boundary), -1)
+                        self.assertEqual(self._winding_number(point, outer), 1)
+                        # ... and it is not hidden by a disk
+                        for v in layout["vertices"]:
+                            self.assertGreater(math.dist(point, layout["centres"][v]), layout["radii"][v])
+                    marked += layout["outer"] in d.tube_faces
+                self.assertEqual(marked, len(d.tube_faces))
+                svg = d.to_svg()
+                self.assertEqual(svg.count("&#8727;"), len(d.tube_faces))
+                # regions are numbered when there are several of them
+                for k in range(1, len(d.regions) + 1):
+                    numbered = svg.count('&#8727;<tspan font-size="17" baseline-shift="sub">%d</tspan>' % k)
+                    self.assertEqual(numbered, len(d.regions[k - 1]) if len(d.regions) > 1 else 0)
+                self.assertEqual(d.to_tikz().count("\\ast"), len(d.tube_faces))
+                self.assertIn("F = " + d.F.cycle_string(), d.to_html())
+
+    def test_the_placement_can_be_given(self):
+        gens, rels = check.parse_presentation(["AB", "AB"])
+        A, B, C = neuwirthcheck.neuwirth_data(gens, rels)
+        p, Ap, F = neuwirthcheck.find_2_spine(A, B, C)
+        # every placement can be drawn, also the ones for which the beta-curves separate
+        drawn = set()
+        for G in neuwirthcheck.all_F(Ap, C):
+            d = heegaard.HeegaardDiagram(gens, rels, p, Ap, B, C, relax_iterations=60, F=G)
+            self.assertEqual(len(d.regions), 1)
+            drawn.add(tuple(d.regions[0]))
+        self.assertEqual(len(drawn), 4)
+        # without F the diagram looks for a placement that gives a Heegaard diagram
+        d = heegaard.HeegaardDiagram(gens, rels, p, Ap, B, C, relax_iterations=60)
+        self.assertEqual(d.F, F)
+        # a permutation that does not join the two components is refused
+        with self.assertRaises(ValueError):
+            heegaard.HeegaardDiagram(gens, rels, p, Ap, B, C, relax_iterations=60,
+                                     F=Permutation(list(range(1, len(Ap) + 1))))
+        with self.assertRaises(ValueError):
+            heegaard.HeegaardDiagram(gens, rels, p, Ap, B, C, relax_iterations=60,
+                                     F=Permutation("(1,2)"))
 
     def test_not_a_spine_gives_none(self):
         gens, rels = check.parse_presentation(["aaBBB", "ABAbab"])
@@ -170,12 +268,25 @@ class SurfaceTests(unittest.TestCase):
         return d, surface.SurfaceDrawing(d)
 
     def test_strands_match_the_planar_arcs(self):
-        for rels in (["BBa", "Ab"], ["BBa", "AbAbb"], ["B", "A"], ["a", "b", "c"]):
+        for rels in (["BBa", "Ab"], ["BBa", "AbAbb"], ["B", "A"], ["a", "b", "c"], ["AB", "AB"],
+                     ["ab", "c", "c"], ["d", "bA", "C", "dc"]):
             with self.subTest(rels=rels):
                 d, sd = self._drawing(rels)
                 self.assertEqual(len(sd.handles), d.g)
                 self.assertEqual(sum(len(h["strands"]) for h in sd.handles), sum(len(w) for w in rels))
+                # the balls are joined by one tube for each join of the placement F, with its
+                # feet on the two balls whose faces it joins
                 self.assertEqual(len(sd.joins), d.L - 1)
+                self.assertEqual(sorted(sd.order), list(range(d.L)))
+                joined = []
+                for region in d.regions:
+                    faces = sorted(region, key=lambda fi: sd.position[d.component_of[d.faces[fi][0]]])
+                    joined += [(d.component_of[d.faces[fa][0]], d.component_of[d.faces[fb][0]])
+                               for fa, fb in zip(faces, faces[1:])]
+                for tube, (ca, cb) in zip(sd.joins, joined):
+                    for foot, ci in ((tube.P, ca), (tube.Q, cb)):
+                        centre, radius = sd.balls[ci]
+                        self.assertLess(math.dist(foot, centre), radius)
                 for i, h in enumerate(sd.handles):
                     tube = h["tube"]
                     self.assertEqual(sorted(s["sheet"] for s in h["strands"]), list(range(1, d.prev[i] + 1)))

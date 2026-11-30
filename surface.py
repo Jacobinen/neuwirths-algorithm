@@ -14,9 +14,12 @@ a_i-bar are the two ends of the tube, so the strand is determined by the diagram
 twists around the tube as much as the positions of its two ends require.  Parts of the
 surface hidden behind a tube are drawn dashed.
 
-When Neuwirth's group <A, C> has L > 1 orbits, the ball is really L balls joined by
-tubes in the regions that the algorithm chose (the starred regions of the planar
-diagram); those tubes carry no belt circle and no beta-curve.
+When Neuwirth's group <A, C> has L > 1 orbits, the diagram has L connected components
+and each is drawn on a ball of its own.  The ball of the handlebody is these L balls
+joined by L - 1 tubes, attached in the regions that Neuwirth's permutation F joins (the
+starred regions of the planar diagram): a region that touches k components is drawn as
+its k faces, one on each ball, joined by k - 1 tubes.  Those tubes carry no belt circle
+and no beta-curve.
 """
 
 import html
@@ -183,6 +186,8 @@ class SurfaceDrawing:
         offset = 0.0
         self.gap = 1.1
         self.r = None
+        self.order = d.component_order()     # the components from left to right
+        self.position = {ci: k for k, ci in enumerate(self.order)}
         layouts = []
         for ci, layout in enumerate(d.layouts):
             theta = self._best_rotation(layout)
@@ -196,9 +201,11 @@ class SurfaceDrawing:
             radius = max(math.hypot(p[0] - cx, p[1] - cy) for p in pts) + 2.4 * layout["rho"]
             layouts.append((centres, edges, face_points, angles, (cx, cy), radius, layout))
         total = 0.0
-        for k, (centres, edges, face_points, angles, (cx, cy), radius, layout) in enumerate(layouts):
+        self.balls = [None] * len(layouts)
+        for k in self.order:
+            centres, edges, face_points, angles, (cx, cy), radius, layout = layouts[k]
             shift = (offset + radius - cx, -cy)
-            self.balls.append(((offset + radius, 0.0), radius))
+            self.balls[k] = ((offset + radius, 0.0), radius)
             for v, p in centres.items():
                 self.feet[v] = (p[0] + shift[0], p[1] + shift[1])
             for fi, p in face_points.items():
@@ -229,19 +236,25 @@ class SurfaceDrawing:
         self.handles = []
         for i in range(d.g):
             self.handles.append(self._handle(i))
-        # tubes joining the balls (L > 1): ball ci to ball ci + 1, attached in the
-        # regions that the algorithm's permutation F chose
+        # tubes joining the balls (L > 1).  A region of the placement F is bounded by one
+        # face on each of the balls that it touches: going from left to right, each of
+        # these faces is joined to the next one by a tube, which makes them one region
         self.joins = []
         self.join_feet = []
-        if d.L > 1:
-            region = {}
-            for fi in d.tube_faces:
-                region[d.component_of[d.faces[fi][0]]] = fi
-            for ci in range(d.L - 1):
-                P = self._join_foot(ci, region[ci], +1)
-                Q = self._join_foot(ci + 1, region[ci + 1], -1)
+        for region in d.regions:
+            faces = sorted(region, key=lambda fi: self.position[d.component_of[d.faces[fi][0]]])
+            for k, (fa, fb) in enumerate(zip(faces, faces[1:])):
+                ca, cb = d.component_of[d.faces[fa][0]], d.component_of[d.faces[fb][0]]
+                # a face in the middle of the chain carries two feet: keep them apart
+                P = self._join_foot(ca, fa, +1, shared=k > 0)
+                Q = self._join_foot(cb, fb, -1, shared=k + 2 < len(faces))
                 self.join_feet += [P, Q]
-                self.joins.append(Tube(P, Q, self.r, 3.0 * self.r))
+                # a tube to a ball further away has to rise over the balls in between
+                skipped = self.position[cb] - self.position[ca] - 1
+                height = 3.0 * self.r
+                if skipped:
+                    height = max(height, 0.22 * math.hypot(Q[0] - P[0], Q[1] - P[1]))
+                self.joins.append(Tube(P, Q, self.r, height))
 
     def _best_rotation(self, layout):
         """Rotate a component so that its handles are as horizontal as possible (a tube
@@ -266,12 +279,14 @@ class SurfaceDrawing:
                 best = (worst, theta)
         return best[1]
 
-    def _join_foot(self, ci, face, side):
+    def _join_foot(self, ci, face, side, shared=False):
         """Where a joining tube attaches on ball ci, in the region ``face``; ``side`` is
-        +1 for the tube to the next ball (on the right) and -1 for the previous one."""
+        +1 for a tube to a ball on the right and -1 for a tube to a ball on the left.
+        ``shared`` says that a second tube, to the other side, attaches in the same face."""
         centre, radius = self.balls[ci]
         if face != self.outer_faces[ci]:
-            return self.face_points[face]
+            x, y = self.face_points[face]
+            return (x + side * 1.05 * self.r, y) if shared else (x, y)
         # the outer face is the rest of the ball: attach near the rim, facing the neighbour
         return (centre[0] + side * 0.8 * radius, centre[1] - 0.45 * radius)
 

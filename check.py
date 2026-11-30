@@ -96,6 +96,10 @@ def main(argv=None):
                         help="with --svg/--tikz: the planar diagram (surface cut open along the alpha-curves) "
                              "instead of the drawing on the surface")
     parser.add_argument("--no-open", action="store_true", help="with --heegaard: do not open the browser")
+    parser.add_argument("--exhaustive", action="store_true",
+                        help="when the link graph has L > 1 components, decide Neuwirth's condition (i) by trying "
+                             "every placement of the components (every permutation F) instead of comparing the "
+                             "numbers of orbits of <AC, BC> and <A, C>; the verdict is the same, this is slower")
     parser.add_argument("-q", "--quiet", action="store_true", help="print only the verdict")
     args = parser.parse_args(argv)
 
@@ -117,16 +121,18 @@ def main(argv=None):
         sys.stdout.flush()
 
     t0 = time.time()
-    found = neuwirthcheck.find_2_spine(A, B, C)
+    found = neuwirthcheck.find_2_spine(A, B, C, exhaustive=args.exhaustive)
     elapsed = time.time() - t0
 
     if found is None:
-        print("K_P is NOT the spine of a closed orientable 3-manifold (no configuration works; %.1fs)" % elapsed)
+        several = neuwirthcheck.count_orbits(A, C) > 1
+        print("K_P is NOT the spine of a closed orientable 3-manifold (no configuration works%s; %.1fs)"
+              % (", whatever the placement F of the components" if several else "", elapsed))
         if args.heegaard or args.svg or args.tikz or args.html:
             print("No Heegaard diagram to draw.")
         return 1
 
-    p, Ap = found
+    p, Ap, F = found
     L = neuwirthcheck.count_orbits(Ap, C)
     print("K_P IS the spine of a closed orientable 3-manifold (%.1fs)" % elapsed)
     if not args.quiet:
@@ -136,16 +142,29 @@ def main(argv=None):
         print("  A = %s" % Ap.cycle_string())
         print("  B = %s" % B.cycle_string())
         print("  C = %s" % C.cycle_string(singletons=True))
-        print("  L = |<A, C>| = %d%s" % (L, "" if L == 1 else "  (%d spheres joined by tubes)" % L))
+        print("  L = |<A, C>| = %d%s" % (L, "" if L == 1 else "  (the link graph has %d components)" % L))
+        if L > 1:
+            AC, BC = Ap.right_action_product(C), B.right_action_product(C)
+            print("  F = %s  (places the components on the sphere: it joins the faces of these points)"
+                  % F.cycle_string())
+            print("  |<AC, BC>| = %d and |<AC, BC, F>| = %d" % (
+                neuwirthcheck.count_orbits(AC, BC), neuwirthcheck.count_orbits_3(AC, BC, F)))
+            if args.exhaustive:
+                placements = list(neuwirthcheck.all_F(Ap, C))
+                good = sum(1 for G in placements if neuwirthcheck.count_orbits_3(AC, BC, G) == 1)
+                print("  %d of the %d placements of the components satisfy condition (i) for this A"
+                      % (good, len(placements)))
 
     if args.heegaard or args.svg or args.tikz or args.html:
         import heegaard
         t0 = time.time()
-        diagram = heegaard.HeegaardDiagram(gens, rels, p, Ap, B, C)
+        diagram = heegaard.HeegaardDiagram(gens, rels, p, Ap, B, C, F=F)
+        # the regions of the sphere: every join of the placement F makes one region out of two faces
+        regions = len(diagram.faces) - (diagram.L - 1)
         if not args.quiet:
             print("Heegaard diagram laid out in %.1fs (%d arc%s, %d region%s%s)" % (
                 time.time() - t0, len(diagram.arcs), "" if len(diagram.arcs) == 1 else "s",
-                len(diagram.faces), "" if len(diagram.faces) == 1 else "s",
+                regions, "" if regions == 1 else "s",
                 "" if diagram.crossings() == 0 else "; WARNING: the drawing has crossings"))
         written = []
         if args.planar:
