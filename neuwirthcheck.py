@@ -37,10 +37,10 @@ same faces give the same orbits in (i).  A choice of faces to be joined is calle
 
 This is the F of the paper (p. 612).  For a spine of a manifold, Theorem 1' takes one
 cycle of F for every region of the sphere, through one point of each face on its
-boundary: "two points lie in the same orbit of F if and only if they belong to orbits of
-AC which correspond to the same region".  For a presentation, Theorem 2' takes a
-representative point p_j in every orbit of AC, orders the orbits O_1, ..., O_L of <A, C>
-and selects a p_j in O_1 and one in O_2, then one in O_1 u O_2 and one in O_3, and so on;
+boundary, so that the orbits of F tell which faces belong to the same region.  For a
+presentation, Theorem 2' takes a representative point p_j in every orbit of AC, orders
+the orbits O_1, ..., O_L of <A, C> and selects a p_j in O_1 and one in O_2, then one in
+O_1 u O_2 and one in O_3, and so on;
 every selected pair is a transposition, and F permutes cyclically every orbit of the
 group they generate.  The ordering of the orbits and the selection of the pairs are
 part of the choice, like the cyclic orders: section 3 applies the theorems "to all
