@@ -303,7 +303,7 @@ def C(prevalences, nr_gens):
 
 
 def copy_paste_to_nb(gen, rel):
-    info="#("+rel[0]+","+rel[1]+")"
+    info="#("+",".join(rel)+")"
     print(info)
     admissible(gen, rel)
     prev=prevalences(gen,rel)
