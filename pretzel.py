@@ -1,5 +1,10 @@
 """Heegaard diagrams on a three-dimensional genus-g surface.
 
+(``bouquet.Bouquet`` draws the diagram on a surface made of g equal rings, and that is
+the picture that ``HeegaardDiagram.pretzel`` returns when it can be made.  It is built
+on the class of this module, which draws the older picture and has everything the two
+share: the blended surface, the smoothing of the curves, the web page and the window.)
+
 The handlebody is drawn as a round body with the g handles as fat hoops around it,
 blended into one smooth surface (a pretzel for g = 2, 3 when the hoops lie in the
 plane of the body's equator); the alpha-curves are the belt circles of the hoops (the
@@ -73,11 +78,6 @@ def _add(a, b, s=1.0):
 
 def _scale(v, s):
     return (v[0] * s, v[1] * s, v[2] * s)
-
-
-def _picture(p):
-    """The point as it is drawn: the picture is squashed vertically."""
-    return (p[0], p[1], p[2] * FLAT)
 
 
 def _pyvista():
@@ -502,6 +502,15 @@ class Hoop:
 class Pretzel:
     """The surface and the curves of the three-dimensional picture of a diagram."""
 
+    rings = False         # a body with hoops (``bouquet.Bouquet`` is the surface made of rings)
+    squash = FLAT         # the picture is drawn with z scaled by this factor
+    blend = BLEND         # width of the transition between the parts of the surface
+    body = True           # the surface has a round body (of radius 1) besides its hoops
+
+    def _picture(self, p):
+        """The point as it is drawn: the picture is squashed vertically."""
+        return (p[0], p[1], p[2] * self.squash)
+
     def __init__(self, diagram, layout=None):
         d = self.d = diagram
         if d.g > 3:
@@ -587,10 +596,10 @@ class Pretzel:
 
     def field(self, p):
         """Blend of the body and the hoops; the surface is its zero set."""
-        f = 1.0 / (1.0 + math.exp(min(50.0, (math.sqrt(_dot(p, p)) - 1.0) / BLEND)))
+        f = 1.0 / (1.0 + math.exp(min(50.0, (math.sqrt(_dot(p, p)) - 1.0) / self.blend))) if self.body else 0.0
         for h in self.hoops:
             d, s = h.distance(p)
-            f += 1.0 / (1.0 + math.exp(min(50.0, (d - h.radius(s)) / BLEND)))
+            f += 1.0 / (1.0 + math.exp(min(50.0, (d - h.radius(s)) / self.blend)))
         return f - 0.5
 
     def gradient(self, p, h=1e-4):
@@ -626,20 +635,19 @@ class Pretzel:
             return (x, y, z)
         return self._lifted((x, y, z), g, lift)
 
-    @staticmethod
-    def _lifted(p, g, lift):
+    def _lifted(self, p, g, lift):
         """The point at the distance ``lift`` outside the drawn surface over its point p,
         where the field has the gradient g.  The field is larger inside, so its gradient
         points inwards; in the picture z is scaled by FLAT, which turns the normal
         (g_x, g_y, g_z) into (g_x, g_y, g_z / FLAT)."""
-        n = _unit((g[0], g[1], g[2] / FLAT))
-        return (p[0] - lift * n[0], p[1] - lift * n[1], p[2] - lift * n[2] / FLAT)
+        n = _unit((g[0], g[1], g[2] / self.squash))
+        return (p[0] - lift * n[0], p[1] - lift * n[1], p[2] - lift * n[2] / self.squash)
 
     def height(self, p):
         """How far the point p lies outside the surface as it is drawn (negative inside), to
         first order."""
         g = self.gradient(p)
-        slope = math.sqrt(g[0] ** 2 + g[1] ** 2 + (g[2] / FLAT) ** 2)
+        slope = math.sqrt(g[0] ** 2 + g[1] ** 2 + (g[2] / self.squash) ** 2)
         return -self.field(p) / slope if slope > 1e-12 else 0.0
 
     # -- curves
@@ -990,9 +998,9 @@ class Pretzel:
                     # and in the last round only (the points hardly move in between)
                     if done == 1 or done == rounds:
                         f, g = self._field_and_gradient(q)
-                        slope = math.sqrt(g[0] ** 2 + g[1] ** 2 + (g[2] / FLAT) ** 2)
+                        slope = math.sqrt(g[0] ** 2 + g[1] ** 2 + (g[2] / self.squash) ** 2)
                         if slope > 1e-9:
-                            upwards[c, i] = ((-g[0] / slope, -g[1] / slope, -g[2] / (FLAT * FLAT * slope)), slope)
+                            upwards[c, i] = ((-g[0] / slope, -g[1] / slope, -g[2] / (self.squash ** 2 * slope)), slope)
                         else:
                             upwards.pop((c, i), None)
                     else:
@@ -1061,12 +1069,12 @@ class Pretzel:
         for r, pieces in enumerate(self.beta):
             betas.append({"colour": palette[r % len(palette)], "label": "β<sub>%d</sub>" % (r + 1),
                           "pieces": [dict(piece, points=short(piece["points"])) for piece in pieces],
-                          "label_at": self._label_point(r, label_arcs.get(r))})
+                          "label_at": [round(x, 4) for x in self._label_place(self._label_point(r, label_arcs.get(r)))]})
         alphas = [{"colour": ALPHA, "label": "α<sub>%s</sub>" % a["generator"],
                    "points": short(a["points"]), "label_at": a["label_at"]} for a in self.alpha]
         arrows = [{"at": [round(x, 4) for x in point], "direction": [round(x, 4) for x in direction],
                    "colour": palette[r % len(palette)]} for r, point, direction in self.arrows()]
-        return {"flat": FLAT, "blend": BLEND, "tube": TUBE, "arrow": ARROW, "hoops": hoops, "alpha": alphas,
+        return {"flat": self.squash, "blend": self.blend, "body": self.body, "tube": TUBE, "arrow": ARROW, "hoops": hoops, "alpha": alphas,
                 "beta": betas, "arrows": arrows, "bounds": self.bounds()}
 
     def _label_point(self, r, idx):
@@ -1085,6 +1093,11 @@ class Pretzel:
         best = max(inner, key=lambda p: min((math.dist(p, q) for q in others), default=0.0))
         return [round(x, 4) for x in best]
 
+    def _label_place(self, p):
+        """Where the label of a curve goes that is to stand at the point p of the surface:
+        a little outside the body and above."""
+        return (1.12 * p[0], 1.12 * p[1], p[2] + 0.12)
+
     # -- a window of its own
     def arrows(self):
         """The arrow heads that show the direction of the beta-curves, which is the
@@ -1099,7 +1112,7 @@ class Pretzel:
         for r, pieces in enumerate(self.beta):
             found = []
             for piece in pieces:
-                points = [_picture(p) for p in piece["points"]]
+                points = [self._picture(p) for p in piece["points"]]
                 length = sum(math.dist(p, q) for p, q in zip(points, points[1:]))
                 k = len(points) // 2 if piece["kind"] == "arc" else (3 * len(points)) // 10
                 before, after = points[max(k - 1, 0)], points[min(k + 1, len(points) - 1)]
@@ -1115,7 +1128,7 @@ class Pretzel:
         for r, pieces in enumerate(self.beta):
             for piece in pieces:
                 if piece["kind"] == "arc" and piece["closing"]:
-                    out.append((r, _picture(piece["points"][int(len(piece["points"]) * 0.75)])))
+                    out.append((r, self._picture(piece["points"][int(len(piece["points"]) * 0.75)])))
         return out
 
     def labels(self):
@@ -1125,10 +1138,10 @@ class Pretzel:
         d = self.d
         label_arcs = {d.arcs[idx]["rel"]: idx for idx in d._label_arcs()}
         palette = surface.SurfaceDrawing.PALETTE
-        out = [("alpha", a["generator"], _picture(a["label_at"]), ALPHA) for a in self.alpha]
+        out = [("alpha", a["generator"], self._picture(a["label_at"]), ALPHA) for a in self.alpha]
         for r in range(len(self.beta)):
-            x, y, z = self._label_point(r, label_arcs.get(r))
-            out.append(("beta", str(r + 1), _picture((1.12 * x, 1.12 * y, z + 0.12)), palette[r % len(palette)]))
+            at = self._label_place(self._label_point(r, label_arcs.get(r)))
+            out.append(("beta", str(r + 1), self._picture(at), palette[r % len(palette)]))
         return out
 
     def plotter(self, off_screen=False, window_size=(1100, 800), mesh=0.06, formulas=True):
@@ -1141,7 +1154,7 @@ class Pretzel:
         browser is needed.  ``mesh`` is the size of the triangles of the surface;
         without ``formulas`` the labels are plain text (alpha_a, beta_1)."""
         pv, np = _pyvista()
-        flat = np.array([1.0, 1.0, FLAT])
+        flat = np.array([1.0, 1.0, self.squash])
         vertices, triangles = self.mesh(h=mesh)
         corners = np.array(vertices) * flat
         triangles = np.array(triangles, dtype=int)
@@ -1152,7 +1165,7 @@ class Pretzel:
         normals = []
         for v in vertices:
             g = self.gradient(v)
-            n = (-g[0], -g[1], -g[2] / FLAT)
+            n = (-g[0], -g[1], -g[2] / self.squash)
             normals.append(_unit(n) if _dot(n, n) > 1e-18 else (0.0, 0.0, 1.0))
         normals = np.array(normals)
         p, q, r = (corners[triangles[:, k]] for k in range(3))
@@ -1167,7 +1180,7 @@ class Pretzel:
         plotter.add_mesh(body, color="#d9d9de", smooth_shading=True, specular=0.15, specular_power=20, name="surface")
 
         def wire(points, colour, radius, name):
-            closed = np.array([_picture(p) for p in points] + [_picture(points[0])])
+            closed = np.array([self._picture(p) for p in points] + [self._picture(points[0])])
             tube = pv.Spline(closed, 4 * len(closed)).tube(radius=radius, n_sides=14)
             plotter.add_mesh(tube, color=colour, smooth_shading=True, name=name)
 
@@ -1389,14 +1402,14 @@ function hoopRadius(h, s) {
   return h.r_foot + (h.r - h.r_foot) * t * t * (3 - 2 * t);
 }
 function field(p) {
-  let f = 1 / (1 + Math.exp(Math.min(50, (Math.hypot(p[0], p[1], p[2]) - 1) / blend)));
+  let f = data.body ? 1 / (1 + Math.exp(Math.min(50, (Math.hypot(p[0], p[1], p[2]) - 1) / blend))) : 0;
   for (const h of data.hoops) {
     const [d, s] = hoopDistance(h, p);
     f += 1 / (1 + Math.exp(Math.min(50, (d - hoopRadius(h, s)) / blend)));
   }
   return f;
 }
-const RES = 96;
+const RES = reach > 2.6 ? 128 : 96;          // a larger picture needs a finer grid for the same surface
 const material = new THREE.MeshStandardMaterial({ color: 0xd9d9de, roughness: 0.55, metalness: 0.05 });
 const mc = new MarchingCubes(RES, material, false, false, 400000);
 const hx = reach, hy = reach, hz = reach;
@@ -1455,7 +1468,7 @@ for (const b of data.beta) {
   for (const piece of b.pieces) {
     if (piece.kind === 'arc' && piece.closing) dot(piece.points[Math.floor(piece.points.length * 0.75)], b.colour);
   }
-  label(b.label, [b.label_at[0] * 1.12, b.label_at[1] * 1.12, b.label_at[2] + 0.12], b.colour);
+  label(b.label, b.label_at, b.colour);
 }
 // the arrow heads: the beta-curves run in the direction in which the relators are read
 for (const a of data.arrows) cone(a.at, a.direction, a.colour);

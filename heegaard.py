@@ -1785,21 +1785,28 @@ class HeegaardDiagram:
     # ----------------------------------------------------------------- HTML
 
     def pretzel(self):
-        """The three-dimensional picture of the diagram (``pretzel.Pretzel``), or None
-        when there is none: it needs genus at most 3."""
+        """The three-dimensional picture of the diagram, or None when there is none: it
+        needs genus at most 3.  It is the diagram on a bouquet of g equal rings
+        (``bouquet.Bouquet``); should that fail, it is the older picture, a round body
+        with hoops that stand where the planar drawing has its disks
+        (``pretzel.Pretzel``)."""
         if self.g > 3:
             return None
         if not hasattr(self, "_pretzel"):
+            import bouquet
             import pretzel
             try:
-                self._pretzel = pretzel.Pretzel(self)
+                self._pretzel = bouquet.Bouquet(self)
             except ValueError:
-                self._pretzel = None
-            if self.L > 1 and self._pretzel is not None and self._pretzel.genus() != self.g:
-                # handles that stand close together can merge when the surface is blended
-                # (several components side by side): the drawing of a ball with handles
-                # is shown instead
-                self._pretzel = None
+                try:
+                    self._pretzel = pretzel.Pretzel(self)
+                except ValueError:
+                    self._pretzel = None
+                if self.L > 1 and self._pretzel is not None and self._pretzel.genus() != self.g:
+                    # handles that stand close together can merge when the surface is
+                    # blended (several components side by side): the drawing of a ball
+                    # with handles is shown instead
+                    self._pretzel = None
         return self._pretzel
 
     def show(self, **options):
@@ -1837,16 +1844,29 @@ class HeegaardDiagram:
                     '<p style="font:13px sans-serif;color:#666;margin:8px 12px">The picture in space needs '
                     'three.js from cdn.jsdelivr.net and WebGL; until it is drawn, here is the surface as a '
                     'ball with handles.</p>' + static))
+                if picture.rings:
+                    shape = ("a ring" if self.g == 1 else
+                             "made of %d equal rings that meet in the middle, blended into one smooth surface, "
+                             "and each ring is a handle" % self.g)
+                    belt = "around the far side of its ring"
+                else:
+                    shape = ("a round body with %d handle%s around it, blended into one smooth surface"
+                             % (self.g, "" if self.g == 1 else "s"))
+                    belt = "half way round the handle"
                 surface_legend = (
-                    "The surface of genus %d in space: the handlebody is a round body with %d handle%s "
-                    "around it, blended into one smooth surface; drag the picture to turn it. The belt "
+                    "The surface of genus %d in space: the handlebody is %s; drag the picture to turn it. The belt "
                     "circle of the handle of the generator <i>a</i> is the thin curve &#945;<sub><i>a</i></sub> "
-                    "half way round the handle. The coloured curves are the &#946;-curves, one per relator, "
+                    "%s. The coloured curves are the &#946;-curves, one per relator, "
                     "read in the direction of the arrows: each letter of the relator is a passage along the "
                     "handle of that generator, crossing its belt circle once, and the dot marks the basepoint. "
                     "Cutting the surface along the &#946;-curves leaves it connected, which is what Neuwirth's "
-                    "algorithm verified." % (self.g, self.g, "" if self.g == 1 else "s"))
-                if not picture.flat:
+                    "algorithm verified." % (self.g, shape, belt))
+                if picture.rings:
+                    surface_legend += (
+                        " (Cut open along the &#945;-curves, this is the planar diagram below, up to a "
+                        "homeomorphism of the sphere that maps every disk to itself: the curves are drawn "
+                        "anew on the rings and need not look like the planar ones.)")
+                elif not picture.flat:
                     surface_legend += (
                         " (The feet of the handles are where the planar diagram below puts the disks; they "
                         "did not all fit on one circle here, so some handles stand out of the plane.)")

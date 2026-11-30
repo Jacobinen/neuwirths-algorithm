@@ -12,6 +12,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
+import bouquet
 import check
 import heegaard
 import neuwirthcheck
@@ -691,6 +692,7 @@ class PretzelTests(unittest.TestCase):
         self.assertIn("pretzel-viewer", page)
         self.assertIn("three.module.js", page)
         self.assertIn("cut open along the", page)
+        self.assertIn("2 equal rings", page)              # the surface in space is the bouquet of rings
         self.assertEqual(page.count("<svg"), 2)          # the fallback drawing and the planar diagram
         # the same page for a diagram with several components
         gens, rels = check.parse_presentation(["ab", "ab"])
@@ -707,6 +709,357 @@ class PretzelTests(unittest.TestCase):
         page = d.to_html()
         self.assertNotIn("pretzel-viewer", page)
         self.assertEqual(page.count("<svg"), 2)
+
+
+class BouquetTests(unittest.TestCase):
+    """The picture in space on a bouquet of equal rings (bouquet.py)."""
+
+    CASES = (["a"], ["aaa"], ["BBa", "Ab"], ["B", "Ab"], ["aBBaBBaB", "BaBaB"], ["BBa", "AbAbb"],
+             ["ab", "ab"],                       # two components
+             ["abc", "bca", "cab"], ["c", "bb", "abb"],
+             ["ab", "c", "c"])                   # three components
+
+    @staticmethod
+    def _diagram(rels):
+        gens, rels = check.parse_presentation(rels)
+        return gens, rels, heegaard.diagram_for_presentation(gens, rels, relax_iterations=20)
+
+    def test_rings(self):
+        for g in (1, 2, 3):
+            rings = bouquet._rings(g)
+            self.assertEqual(len(rings), g)
+            for k, ring in enumerate(rings):
+                # all rings are equal, and they lie in the plane z = 0 around the middle
+                self.assertEqual((ring.rho, ring.r, ring.C[2]), (1.0, bouquet.THICK, 0.0))
+                self.assertAlmostEqual(math.hypot(*ring.C), math.hypot(*rings[0].C))
+                for phi in (0.0, 1.0, math.pi, 4.0):
+                    p = ring.belt(phi)
+                    dist, s = ring.distance(p)
+                    self.assertAlmostEqual(dist, ring.r)
+                    self.assertAlmostEqual(s, ring.length / 2)                  # the belt is half way round
+                    self.assertLess(math.dist(p, ring.point(ring.length / 2, -phi - math.pi / 2)), 1e-9)
+                # the belt is on the far side: 0 at the hole, pi at the outline
+                self.assertAlmostEqual(math.hypot(*ring.belt(0.0)) + 2 * ring.r, math.hypot(*ring.belt(math.pi)))
+                self.assertGreater(ring.belt(math.pi / 2)[2], 0.0)
+                # neighbours touch: the circles in their middles meet in one point
+                if g > 1:
+                    self.assertAlmostEqual(math.dist(ring.C, rings[(k + 1) % g].C), 2.0, places=9)
+        # the middle is filled: the surface has genus g, not more
+        for rels in (["a"], ["B", "Ab"], ["abc", "bca", "cab"]):
+            gens, rels, d = self._diagram(rels)
+            self.assertEqual(bouquet.Bouquet(d).genus(h=0.15), d.g)
+
+    def test_sheet(self):
+        for rels in (["a"], ["B", "Ab"], ["abc", "bca", "cab"]):
+            gens, rels, d = self._diagram(rels)
+            picture = bouquet.Bouquet(d)
+            sheet = picture.sheet
+            g = d.g
+            # the top sheet, cut open along the belts, is a disk ...
+            corners = {v for t in sheet.T for v in t}
+            edges = {(min(a, b), max(a, b)) for t in sheet.T for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0]))}
+            self.assertEqual(len(corners) - len(edges) + len(sheet.T), 1)
+            self.assertTrue(all(sheet.V[v][2] >= 0.0 for v in corners))
+            # ... whose boundary runs along the belts, the rims of the holes and the outline
+            self.assertEqual(sorted(sheet.pieces), sorted((name, k) for name in "ABHO" for k in range(g)))
+            for k, ring in enumerate(picture.places):
+                for part in (0.0, 0.3, 0.5, 1.0):
+                    # (up to the size of the triangles: the boundary is a polygon of the mesh)
+                    self.assertLess(math.dist(sheet.on_boundary("A", k, part)[1], ring.belt(math.pi * (1 - part))), 0.3 * bouquet.GRID)
+                    self.assertLess(math.dist(sheet.on_boundary("B", k, part)[1], ring.belt(math.pi * part)), 0.3 * bouquet.GRID)
+                    for name in "HO":
+                        self.assertEqual(sheet.on_boundary(name, k, part)[1][2], 0.0)
+            angles = [sheet.on_boundary(name, k, part)[0] for k in range(g) for name in "AHBO" for part in (0.0, 0.5, 1.0)]
+            self.assertEqual(angles, sorted(angles))
+            self.assertAlmostEqual(angles[-1], 2 * math.pi)
+            # the map from the round disk is one-to-one: no triangle is turned over
+            for a, b, c in sheet.T:
+                p, q, r = sheet.flat[a], sheet.flat[b], sheet.flat[c]
+                self.assertGreater((q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1]), -1e-12)
+            for q in ((0.0, 0.0), (0.5, -0.3), (-0.9, 0.2)):
+                p = sheet.at(q)
+                self.assertGreaterEqual(p[2], 0.0)
+                self.assertLess(abs(picture.height(p)), 0.3 * bouquet.GRID)        # a point of the mesh, near the surface
+            self.assertIsNone(sheet.at((1.2, 0.0)))                 # not a point of the disk
+        # chords that meet the circle at right angles; they end where they should
+        chord = bouquet.Sheet.chord(0.3, 2.0)
+        centre = (math.cos(1.15) / math.cos(0.85), math.sin(1.15) / math.cos(0.85))
+        for q in chord:
+            self.assertLess(math.hypot(*q), 1.0)
+            self.assertAlmostEqual(math.dist(q, centre), math.tan(0.85))
+        self.assertLess(math.dist(chord[0], (math.cos(0.3), math.sin(0.3))), 0.06)
+        self.assertLess(math.dist(chord[-1], (math.cos(2.0), math.sin(2.0))), 0.06)
+        straight = bouquet.Sheet.chord(0.0, math.pi)
+        self.assertTrue(all(abs(q[1]) < 1e-9 for q in straight))
+
+    def test_equator(self):
+        for rels in self.CASES:
+            with self.subTest(rels=rels):
+                gens, rels, d = self._diagram(rels)
+                eq = bouquet.Equator(d)
+                # every handle once, with its two disks
+                self.assertEqual(sorted(i for i, first, second in eq.rings), list(range(d.g)))
+                for i, first, second in eq.rings:
+                    self.assertEqual({first, second}, {2 * i, 2 * i + 1})
+                # a strand passes the belt in one point: the two darts that are glued agree
+                for e in d.darts:
+                    self.assertAlmostEqual(eq.phi[e], eq.phi[d.B(e)])
+                    self.assertTrue(0.0 < eq.phi[e] < 2 * math.pi and abs(eq.phi[e] - math.pi) > 1e-9)
+                # an arc changes sheets exactly where it crosses the equator
+                crossings = 0
+                for index, arc in enumerate(d.arcs):
+                    side, stops = eq.stops(index)
+                    self.assertEqual(side, eq.port(arc["exit"])[0])
+                    changes = len(stops) - 2
+                    crossings += changes
+                    self.assertEqual(eq.port(arc["entry"])[0] == side, changes % 2 == 0)
+                    for piece, k, part in stops[1:-1]:
+                        self.assertIn(piece, "HO")
+                        self.assertTrue(0.0 < part < 1.0)
+                self.assertEqual(crossings, eq.crossings)
+                eq.verify()
+
+                # The check notices when the result is spoilt.  Two strands of a handle
+                # change places:
+                def spoilt():
+                    try:
+                        eq.verify()
+                    except ValueError:
+                        return True
+                    return False
+
+                wide = [v for v in d.vertices if len(d.vertex_darts[v]) >= 3]
+                if wide:
+                    e, f = d.vertex_darts[wide[0]][:2]
+                    for x, y in ((e, f), (d.B(e), d.B(f))):
+                        eq.phi[x], eq.phi[y] = eq.phi[y], eq.phi[x]
+                    self.assertTrue(spoilt())
+                    for x, y in ((e, f), (d.B(e), d.B(f))):
+                        eq.phi[x], eq.phi[y] = eq.phi[y], eq.phi[x]
+                # ... an arc starts on the wrong sheet:
+                side, passes = eq.arcs[0]
+                eq.arcs[0] = ("bottom" if side == "top" else "top", passes)
+                self.assertTrue(spoilt())
+                eq.arcs[0] = (side, passes)
+                # ... two arcs change places where they cross a piece of the equator:
+                where = {}
+                for index, (side, passes) in enumerate(eq.arcs):
+                    for j, (piece, k, part) in enumerate(passes):
+                        where.setdefault((piece, k), []).append((index, j))
+                for pair in where.values():
+                    if len(pair) >= 2:
+                        (i1, j1), (i2, j2) = pair[:2]
+                        eq.arcs[i1][1][j1], eq.arcs[i2][1][j2] = eq.arcs[i2][1][j2], eq.arcs[i1][1][j1]
+                        self.assertTrue(spoilt())
+                        eq.arcs[i1][1][j1], eq.arcs[i2][1][j2] = eq.arcs[i2][1][j2], eq.arcs[i1][1][j1]
+                        break
+                self.assertFalse(spoilt())
+        # the equator crosses the curves as seldom as the search finds: a wider search
+        # is not worse than a narrow one, and these small diagrams need few crossings
+        for rels, most in ((["a"], 0), (["B", "Ab"], 0), (["aaa"], 2), (["BBa", "Ab"], 4), (["CaC", "CCb", "aB"], 6)):
+            gens, rels, d = self._diagram(rels)
+            self.assertLessEqual(bouquet.Equator(d).crossings, most)
+            self.assertLessEqual(bouquet.Equator(d).crossings, bouquet.Equator(d, rims=0).crossings)
+
+    def test_pictures(self):
+        for rels in self.CASES:
+            with self.subTest(rels=rels):
+                gens, rels, d = self._diagram(rels)
+                picture = d.pretzel()
+                self.assertIsInstance(picture, bouquet.Bouquet)
+                self.assertEqual(len(picture.hoops), d.g)
+                self.assertEqual([a["generator"] for a in picture.alpha], [g[0] for g in gens])
+                eq = picture.equator
+                closed = []
+                for r, pieces in enumerate(picture.beta):
+                    # a closed chain of arcs, one for every letter of the relator
+                    self.assertEqual(len(pieces), len(rels[r]))
+                    for a, b in zip(pieces, pieces[1:] + pieces[:1]):
+                        self.assertEqual(a["kind"], "arc")
+                        self.assertLess(math.dist(a["points"][-1], b["points"][0]), 1e-9)
+                    closed.append([p for piece in pieces for p in piece["points"][:-1]])
+                    # The arc before a letter leads to the belt of its generator and passes
+                    # it there, coming from the disk a for the letter a and from the disk
+                    # a-bar for the letter A.  (The first disk of a ring is on the side of
+                    # its belt where the arc length of the ring is larger.)
+                    for j, piece in enumerate(pieces):
+                        letter = rels[r][(j + 1) % len(rels[r])]
+                        v = d.vertex_of[d.arcs[piece["index"]]["entry"]]
+                        self.assertEqual(gens[v // 2][v % 2], letter)
+                        ring = picture.hoops[v // 2]
+                        following = pieces[(j + 1) % len(pieces)]
+                        before = ring.distance(piece["points"][-4])[1] > ring.length / 2
+                        after = ring.distance(following["points"][3])[1] > ring.length / 2
+                        self.assertEqual((before, after), (True, False) if eq.place[v][1] == "A" else (False, True))
+                    # the curve passes the belt of a ring once for every letter of its generator
+                    for i in range(d.g):
+                        self.assertEqual(picture.passages(r, i), sum(1 for letter in rels[r] if letter in gens[i]))
+                # The curves rest on the surface like wires, at the height LIFT, and they
+                # are smooth: measured in the tangent plane of the surface, a curve never
+                # turns by more than 30 degrees from one point to the next
+                for curve in closed:
+                    for a, b, c in zip(curve[-1:] + curve[:-1], curve, curve[1:] + curve[:1]):
+                        self.assertAlmostEqual(picture.height(b), pretzel.LIFT, delta=0.2 * pretzel.LIFT)
+                        self.assertLess(math.dist(b, c), 1.6 * pretzel.SPACING)
+                        middle = tuple((x + y) / 2 for x, y in zip(b, c))
+                        self.assertGreater(picture.height(middle), 0.7 * pretzel.LIFT)
+                        n = pretzel._unit(picture.gradient(b))
+                        u, v = pretzel._add(b, a, -1.0), pretzel._add(c, b, -1.0)
+                        u = pretzel._unit(pretzel._add(u, n, -pretzel._dot(u, n)))
+                        v = pretzel._unit(pretzel._add(v, n, -pretzel._dot(v, n)))
+                        self.assertLess(math.degrees(math.acos(max(-1.0, min(1.0, pretzel._dot(u, v))))), 30.0)
+                for curve in picture.alpha:
+                    for p in curve["points"]:
+                        self.assertAlmostEqual(picture.height(p), pretzel.LIFT, delta=0.2 * pretzel.LIFT)
+                # The curves do not meet: a point of a curve is further than two radii of
+                # the curves from every segment of a curve, except from those near it on
+                # its own curve (less than 0.2 along it).  The picture has measured this
+                # itself; here it is measured again, without its shortcuts
+                self.assertGreater(picture.apart(), 2 * pretzel.TUBE)
+                if rels in (["BBa", "Ab"], ["ab", "c", "c"]):
+                    least = float("inf")
+                    for c, curve in enumerate(closed):
+                        length = sum(math.dist(p, q) for p, q in zip(curve, curve[1:] + curve[:1]))
+                        next_to = math.ceil(0.2 * len(curve) / length)
+                        for i, p in enumerate(curve):
+                            for c2, other in enumerate(closed):
+                                for j, (a, b) in enumerate(zip(other, other[1:] + other[:1])):
+                                    if c2 == c and min((i - j) % len(curve), (j + 1 - i) % len(curve)) <= next_to:
+                                        continue
+                                    if abs(p[0] - a[0]) > 0.2 or abs(p[1] - a[1]) > 0.2 or abs(p[2] - a[2]) > 0.2:
+                                        continue
+                                    least = min(least, pretzel._point_segment(p, a, b)[0])
+                    self.assertAlmostEqual(least, picture.apart())
+                # arrow heads, basepoints and labels, as on the older picture
+                arrows = picture.arrows()
+                self.assertEqual({r for r, point, direction in arrows}, set(range(len(rels))))
+                self.assertEqual([r for r, point in picture.basepoints()], list(range(len(rels))))
+                self.assertEqual(len(picture.labels()), d.g + len(rels))
+                for letter, subscript, point, colour in picture.labels():
+                    self.assertGreater(picture.height(point), 0.05)           # the labels stand outside the surface
+                # the web page gets the rings as the surface, without a body
+                scene = picture.scene()
+                self.assertEqual((scene["body"], scene["flat"], len(scene["hoops"])), (False, 1.0, d.g))
+                self.assertTrue(all(h["psi"] == math.pi and h["r"] == h["r_foot"] for h in scene["hoops"]))
+                self.assertEqual(len(scene["arrows"]), len(arrows))
+                self.assertEqual(picture.genus(h=0.15), d.g)
+
+    @staticmethod
+    def _passages_along_belts(picture):
+        """For every belt, the gaps between the points where the beta-curves pass it, as
+        angles around the tube, in the order around the belt."""
+        out = []
+        for ring in picture.hoops:
+            angles = []
+            for pieces in picture.beta:
+                points = [p for piece in pieces for p in piece["points"][:-1]]
+                for p, q in zip(points, points[1:] + points[:1]):
+                    (dp, sp), (dq, sq) = ring.distance(p), ring.distance(q)
+                    if max(dp, dq) < 1.5 * ring.r and 0.2 < sp / ring.length < 0.8 and 0.2 < sq / ring.length < 0.8 \
+                            and (sp > ring.length / 2) != (sq > ring.length / 2):
+                        angles.append(bouquet.Bouquet._belt_angle(ring, p) % (2 * math.pi))
+            angles.sort()
+            out.append([(b - a) % (2 * math.pi) for a, b in zip(angles, angles[1:] + angles[:1])])
+        return out
+
+    @staticmethod
+    def _spacing(picture):
+        """For every point of the beta-curves, the distance to the nearest point of another
+        strand (of another curve, or of its own curve further than 0.6 along it); sorted."""
+        curves = [[p for piece in pieces for p in piece["points"][:-1]] for pieces in picture.beta]
+        out = []
+        for c, curve in enumerate(curves):
+            n = len(curve)
+            length = sum(math.dist(p, q) for p, q in zip(curve, curve[1:] + curve[:1]))
+            own = math.ceil(0.6 * n / length)
+            for i, p in enumerate(curve[::3]):
+                i *= 3
+                out.append(min(math.dist(p, q) for c2, other in enumerate(curves) for j, q in enumerate(other)
+                               if c2 != c or min(abs(i - j), n - abs(i - j)) > own))
+        return sorted(out)
+
+    def test_curves_spread_out_evenly(self):
+        # The curve of a^7 runs seven times around the ring.  Pushed apart, its strands
+        # lie evenly around the tube, along the whole ring; without the push they are
+        # pulled to the hole, where the ring is shortest
+        gens, rels, d = self._diagram(["aaaaaaa"])
+        picture = bouquet.Bouquet(d)
+        self.assertTrue(picture.spread)
+        gaps = self._passages_along_belts(picture)[0]
+        self.assertEqual(len(gaps), 7)
+        self.assertLess(max(gaps) / min(gaps), 1.3)
+        near = self._spacing(picture)
+        self.assertGreater(near[0], 0.25)                 # evenly: 2 * 0.4 * sin(pi / 7) = 0.35 apart
+        spread, rounds = bouquet.SPREAD, bouquet.AFTER
+        bouquet.SPREAD, bouquet.AFTER = 0, pretzel.SMOOTHING
+        try:
+            unspread = bouquet.Bouquet(d)
+        finally:
+            bouquet.SPREAD, bouquet.AFTER = spread, rounds
+        gaps = self._passages_along_belts(unspread)[0]
+        self.assertGreater(max(gaps) / min(gaps), 3.0)
+        self.assertLess(self._spacing(unspread)[0], 0.1)
+        # Two curves around two rings: the passages lie evenly along each belt, and
+        # nowhere are two strands much closer to each other than in most places
+        gens, rels, d = self._diagram(["aBBaBBaB", "BaBaB"])
+        picture = bouquet.Bouquet(d)
+        for gaps in self._passages_along_belts(picture):
+            self.assertLess(max(gaps) / min(gaps), 1.6)
+        near = self._spacing(picture)
+        self.assertGreater(near[0], 0.2)
+        self.assertGreater(near[len(near) // 20], 0.75 * near[len(near) // 2])
+        # the curves were pushed in this many rounds (fewer if they came to rest)
+        self.assertLessEqual(picture.rounds, bouquet.SPREAD)
+
+    def test_the_curves_are_only_smoothed_if_the_push_goes_wrong(self):
+        gens, rels, d = self._diagram(["BBa", "Ab"])
+        spread = bouquet.Bouquet._spread
+
+        def wrong(self, curves, marks, pins, rounds=None):
+            # pull a curve over a belt: it then passes the belt twice more
+            spread(self, curves, marks, pins, rounds)
+            ring = pins[0][0]
+            k = marks[0][1] - 2
+            curves[0][k] = self.project(ring.belt(1.5))
+
+        bouquet.Bouquet._spread = wrong
+        try:
+            picture = bouquet.Bouquet(d)
+        finally:
+            bouquet.Bouquet._spread = spread
+        self.assertFalse(picture.spread)
+        for r in range(len(rels)):
+            for i in range(d.g):
+                self.assertEqual(picture.passages(r, i), sum(1 for letter in rels[r] if letter in gens[i]))
+
+    def test_the_older_picture_stands_in(self):
+        gens, rels, d = self._diagram(["BBa", "Ab"])
+        verify = bouquet.Equator.verify
+
+        def fails(self):
+            raise ValueError("spoilt for the test")
+
+        bouquet.Equator.verify = fails
+        try:
+            with self.assertRaises(ValueError):
+                bouquet.Bouquet(d)
+            picture = d.pretzel()
+        finally:
+            bouquet.Equator.verify = verify
+        # no picture is drawn on the rings that has not passed the check ...
+        self.assertNotIsInstance(picture, bouquet.Bouquet)
+        self.assertIsInstance(picture, pretzel.Pretzel)
+        self.assertIn("a round body with 2 handles", d.to_html())
+        # ... or whose curves meet: that is measured for every picture
+        gens, rels, d = self._diagram(["BBa", "Ab"])
+        picture = bouquet.Bouquet(d)
+        self.assertGreater(picture.apart(), 2 * pretzel.TUBE)
+        picture.beta[1][0]["points"][2] = picture.beta[0][0]["points"][2]
+        self.assertEqual(picture.apart(), 0.0)
+        # ... and the rings are for genus 1, 2 and 3
+        gens, rels, d = self._diagram(["d", "bA", "C", "dc"])
+        with self.assertRaises(ValueError):
+            bouquet.Bouquet(d)
 
 
 if __name__ == "__main__":
