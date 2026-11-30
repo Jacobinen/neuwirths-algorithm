@@ -22,10 +22,15 @@ where their hoop comes out of the body, the arcs are moved so that they end ther
 the curve has corners where arcs and strands meet and where the maps of the plane are
 not smooth.  It is smoothed on the surface by curve shortening (``Pretzel._smooth``),
 without letting two curves come closer to each other, and it rests on the surface like
-a wire: its centre line runs at the height LIFT outside the surface.  The web page
-renders the surface with three.js, where it can be turned around.
+a wire: its centre line runs at the height LIFT outside the surface.  Arrow heads on
+the arcs and on the strands show the direction in which the relator is read.
+
+The web page renders the surface with three.js, where it can be turned around
+(``Pretzel.scene``, ``to_html_fragment``); ``Pretzel.show`` shows the same picture in a
+window of its own with PyVista, without a browser.
 """
 
+import importlib
 import json
 import math
 
@@ -34,6 +39,7 @@ import surface
 FLAT = 0.72           # the picture is squashed vertically by this factor
 BLEND = 0.09          # width of the transition between the body and the hoops
 TUBE = 0.022          # radius of the drawn curves
+ARROW = 6 * TUBE      # length of the arrow heads on the beta-curves (their radius is 0.4 of it)
 APART = 2.6           # curves are pushed apart to this many radii, where there is room
 LIFT = 0.018          # their centre lines run this far outside the surface: they rest on it like wires
 SPACING = 0.05        # distance between neighbouring points of a beta-curve
@@ -67,6 +73,23 @@ def _add(a, b, s=1.0):
 
 def _scale(v, s):
     return (v[0] * s, v[1] * s, v[2] * s)
+
+
+def _picture(p):
+    """The point as it is drawn: the picture is squashed vertically."""
+    return (p[0], p[1], p[2] * FLAT)
+
+
+def _pyvista():
+    """PyVista and NumPy, which only the window of ``Pretzel.show`` needs."""
+    try:
+        import numpy
+        import pyvista
+    except ImportError as exc:
+        raise ImportError("showing the diagram in a window needs PyVista, which is not installed (%s); "
+                          "with uv: `uv run --group show ...` or `uv sync --group show`, otherwise "
+                          "`pip install pyvista`" % exc) from exc
+    return pyvista, numpy
 
 
 # --------------------------------------------------------------------------- the plane
@@ -1041,8 +1064,10 @@ class Pretzel:
                           "label_at": self._label_point(r, label_arcs.get(r))})
         alphas = [{"colour": ALPHA, "label": "α<sub>%s</sub>" % a["generator"],
                    "points": short(a["points"]), "label_at": a["label_at"]} for a in self.alpha]
-        return {"flat": FLAT, "blend": BLEND, "tube": TUBE, "hoops": hoops, "alpha": alphas, "beta": betas,
-                "bounds": self.bounds()}
+        arrows = [{"at": [round(x, 4) for x in point], "direction": [round(x, 4) for x in direction],
+                   "colour": palette[r % len(palette)]} for r, point, direction in self.arrows()]
+        return {"flat": FLAT, "blend": BLEND, "tube": TUBE, "arrow": ARROW, "hoops": hoops, "alpha": alphas,
+                "beta": betas, "arrows": arrows, "bounds": self.bounds()}
 
     def _label_point(self, r, idx):
         """Where the label of the curve of relator r goes: the point of its arc idx (of its
@@ -1059,6 +1084,171 @@ class Pretzel:
         inner = points[len(points) // 5: len(points) - len(points) // 5] or points
         best = max(inner, key=lambda p: min((math.dist(p, q) for q in others), default=0.0))
         return [round(x, 4) for x in best]
+
+    # -- a window of its own
+    def arrows(self):
+        """The arrow heads that show the direction of the beta-curves, which is the
+        direction in which the relators are read: one on every arc on the body, in its
+        middle, and one on every strand over a hoop, three tenths of the way along it
+        (half way along, the strand crosses the belt circle).  A piece that is shorter
+        than three arrow heads gets none, unless all pieces of its curve are that
+        short; then the longest one gets one.  Returns (relator, point, direction); the
+        points and the directions, of length 1, are those of the picture, where z is
+        scaled by FLAT."""
+        out = []
+        for r, pieces in enumerate(self.beta):
+            found = []
+            for piece in pieces:
+                points = [_picture(p) for p in piece["points"]]
+                length = sum(math.dist(p, q) for p, q in zip(points, points[1:]))
+                k = len(points) // 2 if piece["kind"] == "arc" else (3 * len(points)) // 10
+                before, after = points[max(k - 1, 0)], points[min(k + 1, len(points) - 1)]
+                found.append((length, (r, points[k], _unit(_add(after, before, -1.0)))))
+            enough = [arrow for length, arrow in found if length >= 3 * ARROW]
+            out += enough or [max(found, key=lambda entry: entry[0])[1]]
+        return out
+
+    def basepoints(self):
+        """The basepoints of the beta-curves, as (relator, point of the picture): a point
+        of the arc between the last and the first letter of the relator."""
+        out = []
+        for r, pieces in enumerate(self.beta):
+            for piece in pieces:
+                if piece["kind"] == "arc" and piece["closing"]:
+                    out.append((r, _picture(piece["points"][int(len(piece["points"]) * 0.75)])))
+        return out
+
+    def labels(self):
+        """The labels of the curves, as (Greek letter, subscript, point of the picture,
+        colour): ("alpha", "a", ...) for the belt circle of the hoop of a and
+        ("beta", "1", ...) for the curve of the first relator."""
+        d = self.d
+        label_arcs = {d.arcs[idx]["rel"]: idx for idx in d._label_arcs()}
+        palette = surface.SurfaceDrawing.PALETTE
+        out = [("alpha", a["generator"], _picture(a["label_at"]), ALPHA) for a in self.alpha]
+        for r in range(len(self.beta)):
+            x, y, z = self._label_point(r, label_arcs.get(r))
+            out.append(("beta", str(r + 1), _picture((1.12 * x, 1.12 * y, z + 0.12)), palette[r % len(palette)]))
+        return out
+
+    def plotter(self, off_screen=False, window_size=(1100, 800), mesh=0.06, formulas=True):
+        """A PyVista plotter that holds the picture: the surface, the alpha- and the
+        beta-curves as wires on it, the arrow heads on the beta-curves (``arrows``: a
+        curve runs in the direction in which its relator is read), a ball at the
+        basepoint of every beta-curve, the labels of the curves and, in a corner, the
+        relator of every beta-curve.  ``plotter().show()`` opens a window in which the
+        surface can be turned with the mouse; nothing is written to a file and no
+        browser is needed.  ``mesh`` is the size of the triangles of the surface;
+        without ``formulas`` the labels are plain text (alpha_a, beta_1)."""
+        pv, np = _pyvista()
+        flat = np.array([1.0, 1.0, FLAT])
+        vertices, triangles = self.mesh(h=mesh)
+        corners = np.array(vertices) * flat
+        triangles = np.array(triangles, dtype=int)
+        # The surface looks smooth although its triangles are not small: every corner
+        # gets the direction in which the surface faces there (the field is larger
+        # inside), and the corners of every triangle are put in the order that goes
+        # with these directions
+        normals = []
+        for v in vertices:
+            g = self.gradient(v)
+            n = (-g[0], -g[1], -g[2] / FLAT)
+            normals.append(_unit(n) if _dot(n, n) > 1e-18 else (0.0, 0.0, 1.0))
+        normals = np.array(normals)
+        p, q, r = (corners[triangles[:, k]] for k in range(3))
+        facing = np.einsum("ij,ij->i", np.cross(q - p, r - p), normals[triangles].sum(axis=1))
+        triangles[facing < 0] = triangles[facing < 0][:, [0, 2, 1]]
+        faces = np.hstack([np.full((len(triangles), 1), 3, dtype=int), triangles]).ravel()
+        body = pv.PolyData(corners, faces)
+        body.point_data["Normals"] = normals
+        body.point_data.active_normals_name = "Normals"
+        plotter = pv.Plotter(off_screen=off_screen, window_size=[int(window_size[0]), int(window_size[1])])
+        plotter.set_background("#f7f7f9")
+        plotter.add_mesh(body, color="#d9d9de", smooth_shading=True, specular=0.15, specular_power=20, name="surface")
+
+        def wire(points, colour, radius, name):
+            closed = np.array([_picture(p) for p in points] + [_picture(points[0])])
+            tube = pv.Spline(closed, 4 * len(closed)).tube(radius=radius, n_sides=14)
+            plotter.add_mesh(tube, color=colour, smooth_shading=True, name=name)
+
+        palette = surface.SurfaceDrawing.PALETTE
+        for a in self.alpha:
+            wire(a["points"][:-1], ALPHA, 0.9 * TUBE, "alpha " + a["generator"])        # the last point repeats the first
+        for r, pieces in enumerate(self.beta):
+            wire([p for piece in pieces for p in piece["points"][:-1]], palette[r % len(palette)], TUBE, "beta %d" % (r + 1))
+        for k, (r, point, direction) in enumerate(self.arrows()):
+            cone = pv.Cone(center=point, direction=direction, height=ARROW, radius=0.4 * ARROW, resolution=20)
+            plotter.add_mesh(cone, color=palette[r % len(palette)], smooth_shading=False, name="arrow %d" % k)
+        for r, point in self.basepoints():
+            plotter.add_mesh(pv.Sphere(radius=2.3 * TUBE, center=point), color=palette[r % len(palette)],
+                             smooth_shading=True, name="basepoint %d" % (r + 1))
+        # The labels are set as formulas where VTK can do that (with matplotlib, which
+        # comes with PyVista): its own fonts have no Greek letters.  They are drawn over
+        # the picture at their points of the surface, so that they are never hidden
+        from vtkmodules.vtkRenderingCore import vtkTextActor
+        if formulas:
+            try:
+                importlib.import_module("vtkmodules.vtkRenderingMatplotlib")          # makes the formulas known
+                from vtkmodules.vtkRenderingFreeType import vtkMathTextUtilities
+                formulas = (vtkMathTextUtilities.GetInstance() is not None
+                            and bool(vtkMathTextUtilities.GetInstance().IsAvailable()))
+            except Exception:
+                formulas = False
+        for k, (letter, subscript, point, colour) in enumerate(self.labels()):
+            if formulas:
+                actor = vtkTextActor()
+                actor.SetInput("$\\%s_{%s}$" % (letter, subscript))
+                actor.GetPositionCoordinate().SetCoordinateSystemToWorld()
+                actor.GetPositionCoordinate().SetValue(*point)
+                style = actor.GetTextProperty()
+                style.SetFontSize(22)
+                style.SetColor(*pv.Color(colour).float_rgb)
+                style.SetJustificationToCentered()
+                style.SetVerticalJustificationToCentered()
+                style.SetBackgroundColor(1.0, 1.0, 1.0)
+                style.SetBackgroundOpacity(0.75)
+                plotter.add_actor(actor, name="label %d" % k, reset_camera=False)
+            else:
+                plotter.add_point_labels(np.array([point]), ["%s_%s" % (letter, subscript)], font_size=16,
+                                         text_color=colour, shape_color="white", shape_opacity=0.75,
+                                         show_points=False, always_visible=True, name="label %d" % k)
+        # in the corner: which curve belongs to which relator (a label on the surface can
+        # be on the far side, or behind another one)
+        for r in range(len(self.beta)):
+            if formulas:
+                text = "$\\beta_{%d}:\\ %s$" % (r + 1, self.d.relator_text(r, latex=True))
+            else:
+                text = "beta_%d: %s" % (r + 1, self.d.relator_text(r))
+            actor = vtkTextActor()
+            actor.SetInput(text)
+            actor.GetPositionCoordinate().SetCoordinateSystemToNormalizedViewport()
+            actor.GetPositionCoordinate().SetValue(0.02, 0.965 - 0.05 * r)
+            style = actor.GetTextProperty()
+            style.SetFontSize(20)
+            style.SetColor(*pv.Color(palette[r % len(palette)]).float_rgb)
+            style.SetJustificationToLeft()
+            style.SetVerticalJustificationToTop()
+            plotter.add_actor(actor, name="relator %d" % (r + 1), reset_camera=False)
+        reach = self.bounds()
+        plotter.camera.position = (0.0, -2.3 * reach, 1.6 * reach)
+        plotter.camera.focal_point = (0.0, 0.0, 0.0)
+        plotter.camera.up = (0.0, 0.0, 1.0)
+        plotter.camera.view_angle = 36.0
+        plotter.camera.clipping_range = (0.1, 100.0)
+        return plotter
+
+    def show(self, screenshot=None, **options):
+        """Show the picture in a window of its own, in which the surface can be turned
+        with the mouse (PyVista; see ``plotter`` for the options).  With ``screenshot``,
+        the name of a file, no window is opened: the picture is written to that file
+        (PNG)."""
+        if screenshot is not None:
+            options["off_screen"] = True
+        plotter = self.plotter(**options)
+        if screenshot is not None:
+            plotter.show(screenshot=str(screenshot))
+        else:
+            plotter.show()
 
     def to_html_fragment(self, element_id="pretzel", fallback=""):
         """The viewer: a <div> with the WebGL canvas and a module script that renders the
@@ -1240,14 +1430,13 @@ function label(text, p, colour) {
   obj.position.set(p[0], p[1], p[2] * flat);
   scene.add(obj);
 }
-function cone(points, colour) {
-  // an arrow head in the middle of the piece, pointing along it
-  const k = Math.floor(points.length / 2);
-  const d = vec(points[Math.min(k + 1, points.length - 1)]).sub(vec(points[Math.max(k - 1, 0)]));
-  const mesh = new THREE.Mesh(new THREE.ConeGeometry(2.4 * data.tube, 6 * data.tube, 10),
+function cone(at, direction, colour) {
+  // an arrow head on a curve, pointing along it (a point and a direction of the picture)
+  const mesh = new THREE.Mesh(new THREE.ConeGeometry(0.4 * data.arrow, data.arrow, 12),
                               new THREE.MeshStandardMaterial({ color: colour }));
-  mesh.position.copy(vec(points[k]));
-  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
+  mesh.position.set(at[0], at[1], at[2]);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0),
+                                     new THREE.Vector3(direction[0], direction[1], direction[2]).normalize());
   scene.add(mesh);
 }
 function dot(p, colour) {
@@ -1264,13 +1453,12 @@ for (const b of data.beta) {
   // point of a piece is the first point of the next one
   tube(b.pieces.flatMap(piece => piece.points.slice(0, -1)), b.colour, data.tube);
   for (const piece of b.pieces) {
-    if (piece.kind === 'arc') {
-      cone(piece.points, b.colour);
-      if (piece.closing) dot(piece.points[Math.floor(piece.points.length * 0.75)], b.colour);
-    }
+    if (piece.kind === 'arc' && piece.closing) dot(piece.points[Math.floor(piece.points.length * 0.75)], b.colour);
   }
   label(b.label, [b.label_at[0] * 1.12, b.label_at[1] * 1.12, b.label_at[2] + 0.12], b.colour);
 }
+// the arrow heads: the beta-curves run in the direction in which the relators are read
+for (const a of data.arrows) cone(a.at, a.direction, a.colour);
 
 function animate() {
   requestAnimationFrame(animate);

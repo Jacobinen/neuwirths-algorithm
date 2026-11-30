@@ -1671,26 +1671,29 @@ class HeegaardDiagram:
 
     # ----------------------------------------------------------------- text
 
+    def relator_text(self, r, latex=False):
+        """The relator number r (from 0) with exponents: b^-2 a, or b^{-2}a for LaTeX."""
+        w = self.rels[r]
+        out = []
+        k = 0
+        while k < len(w):
+            letter = w[k]
+            j = k
+            while j < len(w) and w[j] == letter:
+                j += 1
+            count = j - k
+            base = letter.lower()
+            exponent = count if letter.islower() else -count
+            if latex:
+                out.append(base if exponent == 1 else "%s^{%d}" % (base, exponent))
+            else:
+                out.append(base if exponent == 1 else "%s^%d" % (base, exponent))
+            k = j
+        return "".join(out) if latex else " ".join(out)
+
     def presentation_text(self, latex=False):
-        def word(w):
-            out = []
-            k = 0
-            while k < len(w):
-                letter = w[k]
-                j = k
-                while j < len(w) and w[j] == letter:
-                    j += 1
-                count = j - k
-                base = letter.lower()
-                exponent = count if letter.islower() else -count
-                if latex:
-                    out.append(base if exponent == 1 else "%s^{%d}" % (base, exponent))
-                else:
-                    out.append(base if exponent == 1 else "%s^%d" % (base, exponent))
-                k = j
-            return "".join(out) if latex else " ".join(out)
         gens = ", ".join(g[0] for g in self.gens)
-        rels = ", ".join(word(w) for w in self.rels)
+        rels = ", ".join(self.relator_text(r, latex) for r in range(len(self.rels)))
         if latex:
             return r"\langle %s \mid %s \rangle" % (gens, rels)
         return "<%s | %s>" % (gens, rels)
@@ -1798,6 +1801,25 @@ class HeegaardDiagram:
                 # is shown instead
                 self._pretzel = None
         return self._pretzel
+
+    def show(self, **options):
+        """Show the diagram on the genus-g surface in a window of its own, in which the
+        surface can be turned with the mouse: the picture in space of the web page,
+        without a browser (``pretzel.Pretzel.show``, which has the options).  It needs
+        PyVista, and a diagram that has a picture in space (genus at most 3).
+        ``show(screenshot="file.png")`` writes the picture to a file instead."""
+        picture = self.pretzel()
+        if picture is None:
+            raise ValueError("this diagram has no picture in space: " + (
+                "its genus %d is more than 3" % self.g if self.g > 3 else
+                "its planar drawing has crossings, or two handles would grow together"))
+        picture.show(**options)
+
+    def _repr_svg_(self):
+        """In a Jupyter notebook a diagram shows itself, cut open along the alpha-curves
+        (the planar diagram); ``surface.SurfaceDrawing(diagram)`` shows itself on the
+        ball with handles."""
+        return self.to_svg(standalone=False)
 
     def to_html(self, surface=True):
         """A web page with the diagram on the genus-g surface (unless ``surface`` is

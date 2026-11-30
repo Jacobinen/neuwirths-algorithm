@@ -5,6 +5,7 @@ corresponding Heegaard diagram.
 
     uv run check.py BBa Ab              # <a, b | b^-2 a, a^-1 b>
     uv run check.py BBa Ab --heegaard   # ... and open the Heegaard diagram in the browser
+    uv run --group show check.py BBa Ab --show    # ... or in a window of its own (PyVista)
 
 Relators are words in the generators; a capital letter is the inverse of the lowercase
 generator (A = a^-1).  The generators are the letters that occur, in alphabetical order;
@@ -14,6 +15,7 @@ Exit status: 0 if the presentation complex is a spine, 1 if it is not, 2 for bad
 """
 
 import argparse
+import importlib.util
 import os
 import sys
 import time
@@ -96,6 +98,13 @@ def main(argv=None):
                         help="with --svg/--tikz: the planar diagram (surface cut open along the alpha-curves) "
                              "instead of the drawing on the surface")
     parser.add_argument("--no-open", action="store_true", help="with --heegaard: do not open the browser")
+    parser.add_argument("--show", action="store_true",
+                        help="show the Heegaard diagram on the surface in space in a window of its own, which "
+                             "can be turned with the mouse; no browser and no file (genus at most 3; needs "
+                             "PyVista: `uv run --group show check.py ... --show`)")
+    parser.add_argument("--png", metavar="FILE",
+                        help="write the picture of the diagram on the surface in space as a PNG image (genus at "
+                             "most 3; needs PyVista, like --show)")
     parser.add_argument("--exhaustive", action="store_true",
                         help="when the link graph has L > 1 components, decide Neuwirth's condition (i) by trying "
                              "every placement of the components (every permutation F) instead of comparing the "
@@ -107,6 +116,10 @@ def main(argv=None):
         gens, rels = parse_presentation(args.relators, args.generators)
     except ValueError as exc:
         parser.error(str(exc))
+    if (args.show or args.png) and importlib.util.find_spec("pyvista") is None:
+        # said before the search, which can take long
+        parser.error("%s needs PyVista, which is not installed; with uv: `uv run --group show check.py ...`, "
+                     "otherwise `pip install pyvista`" % ("--show" if args.show else "--png"))
 
     print("Presentation %s" % presentation_text(gens, rels))
     A, B, C = neuwirthcheck.neuwirth_data(gens, rels)
@@ -128,7 +141,7 @@ def main(argv=None):
         several = neuwirthcheck.count_orbits(A, C) > 1
         print("K_P is NOT the spine of a closed orientable 3-manifold (no configuration works%s; %.1fs)"
               % (", whatever the placement F of the components" if several else "", elapsed))
-        if args.heegaard or args.svg or args.tikz or args.html:
+        if args.heegaard or args.svg or args.tikz or args.html or args.show or args.png:
             print("No Heegaard diagram to draw.")
         return 1
 
@@ -155,7 +168,7 @@ def main(argv=None):
                 print("  %d of the %d placements of the components satisfy condition (i) for this A"
                       % (good, len(placements)))
 
-    if args.heegaard or args.svg or args.tikz or args.html:
+    if args.heegaard or args.svg or args.tikz or args.html or args.show or args.png:
         import heegaard
         t0 = time.time()
         diagram = heegaard.HeegaardDiagram(gens, rels, p, Ap, B, C, F=F)
@@ -193,12 +206,26 @@ def main(argv=None):
             written.append(html_path)
             if not args.quiet and diagram.pretzel() is not None:
                 print("The page shows the surface in space (three.js from cdn.jsdelivr.net; drag to turn it).")
+        if args.png:
+            if diagram.pretzel() is None:
+                print("No picture in space for this diagram (it needs genus at most 3): %s not written." % args.png)
+            else:
+                diagram.show(screenshot=args.png)
+                written.append(args.png)
         for path in written:
             print("Wrote %s" % path)
         if args.heegaard and not args.no_open:
             url = "file://" + os.path.abspath(html_path)
             if not webbrowser.open(url):
                 print("Could not open a browser; open %s yourself." % html_path)
+        if args.show:
+            if diagram.pretzel() is None:
+                print("No picture in space for this diagram (it needs genus at most 3): nothing to show.")
+            else:
+                if not args.quiet:
+                    print("Showing the diagram in a window (drag to turn it; close the window to go on).")
+                    sys.stdout.flush()
+                diagram.show()
     return 0
 
 

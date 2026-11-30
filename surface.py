@@ -301,6 +301,10 @@ class SurfaceDrawing:
     PALETTE = ["#d62728", "#1f77b4", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf", "#8c564b", "#e377c2"]
     ALPHA = "#1a4fb0"
 
+    def _repr_svg_(self):
+        """In a Jupyter notebook the drawing shows itself."""
+        return self.to_svg(standalone=False)
+
     def to_svg(self, width=760, standalone=True):
         d = self.d
         x0, x1, y0, y1 = self.bounds()
