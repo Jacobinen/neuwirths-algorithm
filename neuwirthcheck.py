@@ -426,9 +426,9 @@ def check_presentation(gen, rel):
 
 
 def main():
-    #A=Permutation('(12,2)(13,17)(6,18)(7,19)(8,1)(3,20)(9,15)(4,10)(21,5)(16,11)(22,14)')
-    #B=Permutation('(1,12)(2,13)(3,14)(4,15)(5,16)(6,17)(7,18)(8,19)(9,20)(10,21)(11,22)')
-    #C=Permutation('(1,2,3,4,5)(16,15,14,13,12)(6,7,8,9,10,11)(22,21,20,19,18,17)')
+    """Check the twelve presentations of Table 1 of the CG:YRF 2026 abstract, a
+    trivialisation sequence (see docs/yrf-2026.md).  Takes about five minutes: two of
+    them have 4.8 million cyclic orders of the sheets, all of which are tried."""
 
     print(check_presentation([['a','A'],['b','B']],['aaBBB','ABAbab']))
     print(check_presentation([['a','A'],['b','B']],['aBBBa', 'BAbabA']))
